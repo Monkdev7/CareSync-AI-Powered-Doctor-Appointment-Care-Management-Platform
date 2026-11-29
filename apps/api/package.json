@@ -27,7 +27,8 @@
     "test:integration": "tsx tests/integration.test.ts",
     "test:appointment-cancel": "tsx tests/appointment-cancel.test.ts",
     "test:appointment-reschedule": "tsx tests/appointment-reschedule.test.ts",
-    "test": "tsx tests/db-constraints.test.ts && tsx tests/auth.test.ts && tsx tests/doctors.test.ts && tsx tests/appointments.test.ts && tsx tests/llm.test.ts && tsx tests/visits.test.ts && tsx tests/leaves.test.ts && tsx tests/notifications.test.ts && tsx tests/calendar.test.ts && tsx tests/integration.test.ts && tsx tests/appointment-cancel.test.ts && tsx tests/appointment-reschedule.test.ts"
+    "test:notification-api": "tsx tests/notification-api.test.ts",
+    "test": "tsx tests/db-constraints.test.ts && tsx tests/auth.test.ts && tsx tests/doctors.test.ts && tsx tests/appointments.test.ts && tsx tests/llm.test.ts && tsx tests/visits.test.ts && tsx tests/leaves.test.ts && tsx tests/notifications.test.ts && tsx tests/calendar.test.ts && tsx tests/integration.test.ts && tsx tests/appointment-cancel.test.ts && tsx tests/appointment-reschedule.test.ts && tsx tests/notification-api.test.ts"
   },
   "prisma": {
     "seed": "tsx prisma/seed.ts"

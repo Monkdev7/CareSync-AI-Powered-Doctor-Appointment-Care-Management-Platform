@@ -309,6 +309,7 @@ model Notification {
   maxAttempts   Int                @default(3)
   lastAttemptAt DateTime?
   sentAt        DateTime?
+  readAt        DateTime?          // user-facing read state (independent of email delivery status)
   errorMessage  String?
   referenceId   String?
   referenceType String?
@@ -318,6 +319,8 @@ model Notification {
 
   @@index([status, lastAttemptAt])
   @@index([userId])
+  @@index([userId, readAt])
+  @@index([userId, createdAt])
   @@index([referenceId, referenceType])
 }
 

@@ -8,6 +8,7 @@ import { doctorRoutes } from "./doctors/doctor.routes.js";
 import { appointmentRoutes } from "./appointments/appointment.routes.js";
 import { visitRoutes } from "./visits/visit.routes.js";
 import { leaveRoutes } from "./leaves/leave.routes.js";
+import { notificationRoutes } from "./notifications/notification.routes.js";
 import { startJobs } from "./jobs/index.js";
 
 const env = loadEnv();
@@ -37,6 +38,7 @@ app.register(doctorRoutes);
 app.register(appointmentRoutes);
 app.register(visitRoutes);
 app.register(leaveRoutes);
+app.register(notificationRoutes);
 
 async function start() {
   try {

@@ -38,6 +38,10 @@ const failures: string[] = [];
 function assert(c: boolean, m: string) { if (c) { console.log(`  ✅ ${m}`); passed++; } else { console.error(`  ❌ ${m}`); failed++; failures.push(m); } }
 
 const P = "m10_";
+// The notification worker only touches this test's own notifications
+const NOTIFICATION_SCOPE = { user: { email: { startsWith: P } } };
+// The calendar worker only touches this test's own appointments' events
+const CALENDAR_SCOPE = { appointment: { patient: { email: { startsWith: P } } } };
 function futureMonday(): string {
   const now = new Date(); const d = now.getDay(); let u = 1 - d; if (u <= 0) u += 7;
   const t = new Date(now); t.setDate(now.getDate() + u); return t.toISOString().split("T")[0];
@@ -118,13 +122,13 @@ async function runTests() {
   assert(postSum !== null && !postSum.isFailure, "5b. Post-visit summary generated");
 
   // 6. Notification outbox can be processed
-  const notifResult = await processPendingNotifications();
+  const notifResult = await processPendingNotifications(NOTIFICATION_SCOPE);
   assert(notifResult.sent >= 0, "6. Notification outbox processes without error");
   const sentNotifs = await prisma.notification.findMany({ where: { referenceId: apptId, status: "SENT" } });
   assert(sentNotifs.length === 2, "6b. Booking notifications sent (patient + doctor)");
 
   // 7. Calendar PENDING event can be processed
-  const calResult = await processPendingCalendarEvents();
+  const calResult = await processPendingCalendarEvents(CALENDAR_SCOPE);
   assert(calResult.synced >= 0, "7. Calendar sync processes without error");
   const syncedCal = await prisma.calendarEvent.findFirst({ where: { appointmentId: apptId } });
   assert(syncedCal!.syncStatus === "SYNCED", "7b. CalendarEvent is SYNCED");

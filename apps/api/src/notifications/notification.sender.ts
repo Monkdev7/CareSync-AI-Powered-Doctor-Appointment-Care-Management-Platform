@@ -1,5 +1,13 @@
+import type { Prisma } from "@prisma/client";
 import { prisma } from "../db.js";
 import { getEmailSender } from "./email.sender.js";
+
+/**
+ * Optional extra filter for the notification worker. The background job never
+ * passes one (it processes every notification). Tests pass a filter so they
+ * only touch their own fixtures, never other records in a shared local database.
+ */
+export type NotificationScope = Prisma.NotificationWhereInput;
 
 /**
  * Process pending notifications (outbox sender).
@@ -14,20 +22,22 @@ import { getEmailSender } from "./email.sender.js";
  * Idempotent: already-SENT notifications are never reprocessed.
  * Safe for repeated execution.
  */
-export async function processPendingNotifications(): Promise<{
+export async function processPendingNotifications(scope?: NotificationScope): Promise<{
   processed: number;
   sent: number;
   failed: number;
 }> {
   const now = new Date();
 
-  // Find eligible notifications
+  // Find eligible notifications. The optional scope is ANDed with the whole OR
+  // below, so it constrains both pending and retry-eligible failed rows.
   const notifications = await prisma.notification.findMany({
     where: {
       OR: [
         { status: "PENDING", attempts: 0 },
         { status: "FAILED", attempts: { lt: 3 } },
       ],
+      ...(scope ? { AND: [scope] } : {}),
     },
     include: { user: { select: { email: true } } },
     orderBy: { createdAt: "asc" },

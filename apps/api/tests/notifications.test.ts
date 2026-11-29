@@ -17,6 +17,8 @@ const failures: string[] = [];
 function assert(c: boolean, m: string) { if (c) { console.log(`  ✅ ${m}`); passed++; } else { console.error(`  ❌ ${m}`); failed++; failures.push(m); } }
 
 const P = "m8t_";
+// The sender worker only touches this test's own notifications
+const SCOPE = { user: { email: { startsWith: P } } };
 let userId: string;
 
 async function cleanup() {
@@ -44,7 +46,7 @@ async function testSender() {
     data: { userId, type: "BOOKING_CONFIRMATION", subject: "Test", body: "Hello", status: "PENDING", referenceId: "fake-ref", referenceType: "appointment" },
   });
 
-  const r1 = await processPendingNotifications();
+  const r1 = await processPendingNotifications(SCOPE);
   assert(r1.sent === 1, "1. Pending notification is processed and sent");
 
   // 2. Verify it's now SENT
@@ -55,7 +57,7 @@ async function testSender() {
 
   // 3. Already SENT notifications are not reprocessed
   sentEmails.length = 0;
-  const r3 = await processPendingNotifications();
+  const r3 = await processPendingNotifications(SCOPE);
   assert(r3.processed === 0, "3. Already SENT notification not reprocessed");
   assert(sentEmails.length === 0, "3b. No email sent");
 
@@ -67,7 +69,7 @@ async function testSender() {
     data: { userId, type: "APPOINTMENT_REMINDER", subject: "Remind", body: "Tomorrow", status: "PENDING", referenceId: "fake-ref2", referenceType: "appointment" },
   });
 
-  const r4 = await processPendingNotifications();
+  const r4 = await processPendingNotifications(SCOPE);
   assert(r4.failed === 1, "4. Failed delivery is handled");
   const n4 = await prisma.notification.findFirst({ where: { userId, subject: "Remind" } });
   assert(n4!.status === "FAILED", "4b. Status is FAILED");
@@ -75,7 +77,7 @@ async function testSender() {
   assert(n4!.errorMessage === "SMTP down", "4d. Error message stored");
 
   // 5. Retry: process again (backoff not elapsed, should NOT retry yet)
-  const r5 = await processPendingNotifications();
+  const r5 = await processPendingNotifications(SCOPE);
   // The notification was just attempted (lastAttemptAt ~ now), backoff = 2^1 * 60s = 2min
   // So it should NOT be retried immediately
   assert(r5.processed === 0, "5. Retry respects backoff (not retried immediately)");
@@ -88,7 +90,7 @@ async function testSender() {
 
   // Switch back to working sender
   setEmailSender(mockSender);
-  const r6 = await processPendingNotifications();
+  const r6 = await processPendingNotifications(SCOPE);
   assert(r6.sent === 1, "6. Retry succeeds after backoff elapsed");
   const n6 = await prisma.notification.findFirst({ where: { id: n4!.id } });
   assert(n6!.status === "SENT", "6b. Retried notification is now SENT");
@@ -98,13 +100,13 @@ async function testSender() {
   const nMax = await prisma.notification.create({
     data: { userId, type: "CANCELLATION", subject: "Cancel", body: "X", status: "FAILED", attempts: 2, maxAttempts: 3, lastAttemptAt: new Date(Date.now() - 10 * 60_000), referenceId: "r3", referenceType: "appointment" },
   });
-  const r7 = await processPendingNotifications();
+  const r7 = await processPendingNotifications(SCOPE);
   // attempts=2, maxAttempts=3 → one more try, will fail → attempts becomes 3 = maxAttempts
   const n7 = await prisma.notification.findFirst({ where: { id: nMax.id } });
   assert(n7!.attempts === 3, "7. Max attempts reached (3)");
   // Next run should NOT pick it up
   await prisma.notification.update({ where: { id: nMax.id }, data: { lastAttemptAt: new Date(Date.now() - 60 * 60_000) } });
-  const r7b = await processPendingNotifications();
+  const r7b = await processPendingNotifications(SCOPE);
   // It has attempts >= maxAttempts, so it's filtered out in the eligible check
   // Actually the DB query fetches attempts < 3, but it's now 3, so it won't be fetched
   assert(r7b.processed === 0, "7b. Exhausted notification not retried");
