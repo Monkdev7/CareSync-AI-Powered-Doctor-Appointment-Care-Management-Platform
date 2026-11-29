@@ -1,6 +1,81 @@
 import { z } from "zod";
 
 /**
+ * SMTP-related variables, shared by the full environment schema and by the
+ * email sender's own (narrower) validation. Provider-independent.
+ */
+const smtpShape = {
+  SMTP_HOST: z.string().optional(),
+  SMTP_PORT: z.coerce.number().optional(),
+  SMTP_SECURE: z
+    .string()
+    .transform((v) => v === "true")
+    .optional(),
+  SMTP_USER: z.string().optional(),
+  SMTP_PASSWORD: z.string().optional(),
+  EMAIL_FROM: z.string().default("noreply@healthcare-app.com"),
+};
+
+/**
+ * When SMTP_HOST is configured, SMTP_USER and SMTP_PASSWORD must be provided
+ * together, or both omitted (unauthenticated SMTP). Messages name the variables
+ * only; secret values are never included.
+ */
+function validateSmtpAuth(
+  v: { SMTP_HOST?: string; SMTP_USER?: string; SMTP_PASSWORD?: string },
+  ctx: z.RefinementCtx
+): void {
+  if (!v.SMTP_HOST?.trim()) return;
+  const hasUser = !!v.SMTP_USER;
+  const hasPassword = !!v.SMTP_PASSWORD;
+  if (hasUser && !hasPassword) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["SMTP_PASSWORD"], message: "SMTP_PASSWORD is required when SMTP_USER is set" });
+  } else if (!hasUser && hasPassword) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["SMTP_USER"], message: "SMTP_USER is required when SMTP_PASSWORD is set" });
+  }
+}
+
+const smtpSchema = z.object(smtpShape).superRefine(validateSmtpAuth);
+
+/** Validated SMTP settings used to build the real email transport. */
+export interface SmtpConfig {
+  host: string;
+  port: number;
+  secure: boolean;
+  user?: string;
+  password?: string;
+  from: string;
+}
+
+export type SmtpConfigResult =
+  | { ok: true; config: SmtpConfig | null } // null: SMTP_HOST not configured
+  | { ok: false; errors: string[] };
+
+/**
+ * Validate only the SMTP variables from the given environment. Never exits the
+ * process and never includes values in its error messages.
+ */
+export function parseSmtpConfig(raw: Record<string, string | undefined> = process.env): SmtpConfigResult {
+  const result = smtpSchema.safeParse(raw);
+  if (!result.success) {
+    return { ok: false, errors: result.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`) };
+  }
+  const v = result.data;
+  const host = v.SMTP_HOST?.trim();
+  if (!host) return { ok: true, config: null };
+  return {
+    ok: true,
+    config: {
+      host,
+      port: v.SMTP_PORT || 587,
+      secure: v.SMTP_SECURE ?? false,
+      ...(v.SMTP_USER && v.SMTP_PASSWORD ? { user: v.SMTP_USER, password: v.SMTP_PASSWORD } : {}),
+      from: v.EMAIL_FROM,
+    },
+  };
+}
+
+/**
  * Environment variable schema.
  * Only DATABASE_URL and PORT are required for Milestone 1.
  * Other variables are optional until their respective milestones.
@@ -21,16 +96,8 @@ const envSchema = z.object({
   JWT_EXPIRES_IN: z.string().default("24h"),
   BCRYPT_ROUNDS: z.coerce.number().default(12),
 
-  // Email (optional until Milestone 8)
-  SMTP_HOST: z.string().optional(),
-  SMTP_PORT: z.coerce.number().optional(),
-  SMTP_SECURE: z
-    .string()
-    .transform((v) => v === "true")
-    .optional(),
-  SMTP_USER: z.string().optional(),
-  SMTP_PASSWORD: z.string().optional(),
-  EMAIL_FROM: z.string().default("noreply@healthcare-app.com"),
+  // Email (SMTP, provider-independent)
+  ...smtpShape,
 
   // LLM (optional until Milestone 5)
   LLM_PROVIDER: z.enum(["openai", "anthropic", "mock"]).default("mock"),
@@ -52,9 +119,14 @@ const envSchema = z.object({
   // Notifications
   NOTIFICATION_MAX_RETRIES: z.coerce.number().default(3),
   APPOINTMENT_REMINDER_HOURS_BEFORE: z.coerce.number().default(24),
-});
+}).superRefine(validateSmtpAuth);
 
 export type Env = z.infer<typeof envSchema>;
+
+/** Validate a raw environment without exiting the process (used by tests). */
+export function parseEnv(raw: Record<string, string | undefined>) {
+  return envSchema.safeParse(raw);
+}
 
 export function loadEnv(): Env {
   const result = envSchema.safeParse(process.env);

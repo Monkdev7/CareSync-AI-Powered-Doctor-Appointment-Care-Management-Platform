@@ -11,8 +11,10 @@ import { runMedicationReminderJob } from "./medication-reminder.job.js";
  */
 export function startJobs(intervalMs = 30_000) {
   const run = async () => {
+    // Notification delivery can be slow (real SMTP), so it runs independently and
+    // does not delay the other jobs. It guards itself against overlapping runs.
+    runNotificationSenderJob().catch((e) => console.error("[jobs] notification-sender error:", e));
     try { await runSlotHoldExpiryCleanup(); } catch (e) { console.error("[jobs] slot-hold-expiry error:", e); }
-    try { await runNotificationSenderJob(); } catch (e) { console.error("[jobs] notification-sender error:", e); }
     try { await runCalendarSyncJob(); } catch (e) { console.error("[jobs] calendar-sync error:", e); }
     try { await runMedicationReminderJob(); } catch (e) { console.error("[jobs] medication-reminder error:", e); }
   };
