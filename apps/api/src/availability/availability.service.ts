@@ -1,3 +1,4 @@
+import type { Prisma } from "@prisma/client";
 import { prisma } from "../db.js";
 
 export interface TimeSlot {
@@ -71,6 +72,44 @@ function generateSlots(
 }
 
 /**
+ * The doctor's full slot grid for a date, before bookings and holds are
+ * subtracted. Uses the doctor's CURRENT consultation duration and working
+ * hours, and returns [] on leave. Accepts a transaction client so callers
+ * (rescheduling) can validate inside their own transaction.
+ *
+ * @param date Date at midnight UTC
+ */
+export async function getGeneratedSlots(
+  db: Prisma.TransactionClient,
+  doctorProfileId: string,
+  date: Date
+): Promise<TimeSlot[]> {
+  const dayOfWeek = DAY_MAP[date.getUTCDay()];
+
+  // 1. Get doctor profile for consultation duration
+  const profile = await db.doctorProfile.findUnique({
+    where: { id: doctorProfileId },
+    select: { consultationDurationMin: true },
+  });
+  if (!profile) return [];
+
+  // 2. Get working hours for this day
+  const workingHour = await db.doctorWorkingHour.findFirst({
+    where: { doctorProfileId, dayOfWeek: dayOfWeek as any, isActive: true },
+  });
+  if (!workingHour) return [];
+
+  // 3. Check for leave
+  const leave = await db.doctorLeave.findFirst({
+    where: { doctorProfileId, startDate: { lte: date }, endDate: { gte: date } },
+  });
+  if (leave) return [];
+
+  // 4. Generate all possible slots
+  return generateSlots(workingHour.startTime, workingHour.endTime, profile.consultationDurationMin);
+}
+
+/**
  * Get available slots for a doctor on a given date.
  *
  * Algorithm:
@@ -89,44 +128,9 @@ export async function getAvailableSlots(
   dateStr: string
 ): Promise<TimeSlot[]> {
   const date = parseDateString(dateStr);
-  const dayOfWeek = DAY_MAP[date.getUTCDay()];
 
-  // 1. Get doctor profile for consultation duration
-  const profile = await prisma.doctorProfile.findUnique({
-    where: { id: doctorProfileId },
-    select: { consultationDurationMin: true },
-  });
-
-  if (!profile) return [];
-
-  // 2. Get working hours for this day
-  const workingHour = await prisma.doctorWorkingHour.findFirst({
-    where: {
-      doctorProfileId,
-      dayOfWeek: dayOfWeek as any,
-      isActive: true,
-    },
-  });
-
-  if (!workingHour) return [];
-
-  // 3. Check for leave
-  const leave = await prisma.doctorLeave.findFirst({
-    where: {
-      doctorProfileId,
-      startDate: { lte: date },
-      endDate: { gte: date },
-    },
-  });
-
-  if (leave) return [];
-
-  // 4. Generate all possible slots
-  const allSlots = generateSlots(
-    workingHour.startTime,
-    workingHour.endTime,
-    profile.consultationDurationMin
-  );
+  // Steps 1-4: the doctor's slot grid for that date (duration, working hours, leave)
+  const allSlots = await getGeneratedSlots(prisma, doctorProfileId, date);
 
   if (allSlots.length === 0) return [];
 

@@ -22,6 +22,13 @@ export const cancelAppointmentSchema = z.object({
   reason: z.string().trim().max(500, "Reason must be at most 500 characters").optional(),
 });
 
+export const rescheduleAppointmentSchema = z.object({
+  holdId: z.string().uuid("Invalid hold ID"),
+  expectedSlotDate: z.string().regex(DATE_REGEX, "Date must be YYYY-MM-DD format"),
+  expectedSlotStartTime: z.string().regex(TIME_REGEX, "Must be HH:mm format"),
+});
+
+export type RescheduleAppointmentInput = z.infer<typeof rescheduleAppointmentSchema>;
 export type CancelAppointmentInput = z.infer<typeof cancelAppointmentSchema>;
 export type CreateHoldInput = z.infer<typeof createHoldSchema>;
 export type ConfirmAppointmentInput = z.infer<typeof confirmAppointmentSchema>;

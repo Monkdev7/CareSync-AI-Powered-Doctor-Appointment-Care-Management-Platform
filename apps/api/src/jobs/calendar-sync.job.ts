@@ -1,4 +1,4 @@
-import { processPendingCalendarEvents, processPendingCalendarDeletions } from "../calendar/calendar.sync.js";
+import { processPendingCalendarEvents, processPendingCalendarUpdates, processPendingCalendarDeletions } from "../calendar/calendar.sync.js";
 
 /**
  * Calendar sync job. Processes PENDING CalendarEvent records (creation) and
@@ -10,6 +10,10 @@ export async function runCalendarSyncJob(): Promise<void> {
   const result = await processPendingCalendarEvents();
   if (result.processed > 0) {
     console.log(`[calendar-sync] Processed ${result.processed}: ${result.synced} synced, ${result.failed} failed`);
+  }
+  const upd = await processPendingCalendarUpdates();
+  if (upd.processed > 0) {
+    console.log(`[calendar-sync] Updates ${upd.processed}: ${upd.updated} updated, ${upd.failed} failed`);
   }
   const del = await processPendingCalendarDeletions();
   if (del.processed > 0) {

@@ -17,6 +17,7 @@ const failures: string[] = [];
 function assert(c: boolean, m: string) { if (c) { console.log(`  ✅ ${m}`); passed++; } else { console.error(`  ❌ ${m}`); failed++; failures.push(m); } }
 
 const P = "m9t_";
+const SCOPE = { appointment: { patient: { email: { startsWith: P } } } };
 let userId: string;
 let doctorProfileId: string;
 let appointmentId: string;
@@ -55,11 +56,11 @@ async function runTests() {
 
   // Use mock provider
   const created: CalendarEventData[] = [];
-  const mock: CalendarProvider = { createEvent: async (d) => { created.push(d); return `gcal-${Date.now()}`; }, deleteEvent: async () => {} };
+  const mock: CalendarProvider = { createEvent: async (d) => { created.push(d); return `gcal-${Date.now()}`; }, deleteEvent: async () => {}, updateEvent: async () => {} };
   setCalendarProvider(mock);
 
   // 1. PENDING event is processed
-  const r1 = await processPendingCalendarEvents();
+  const r1 = await processPendingCalendarEvents(SCOPE);
   assert(r1.synced === 1, "1. PENDING CalendarEvent processed successfully");
 
   // 2. googleEventId stored
@@ -72,12 +73,12 @@ async function runTests() {
 
   // 4. Already SYNCED event not recreated
   created.length = 0;
-  const r4 = await processPendingCalendarEvents();
+  const r4 = await processPendingCalendarEvents(SCOPE);
   assert(r4.processed === 0, "4. Already SYNCED event not reprocessed");
   assert(created.length === 0, "4b. No provider call made");
 
   // 5. Provider failure handled safely
-  const failProvider: CalendarProvider = { createEvent: async () => { throw new Error("API unavailable"); }, deleteEvent: async () => {} };
+  const failProvider: CalendarProvider = { createEvent: async () => { throw new Error("API unavailable"); }, deleteEvent: async () => {}, updateEvent: async () => {} };
   setCalendarProvider(failProvider);
 
   const appt2 = await prisma.appointment.create({
@@ -85,7 +86,7 @@ async function runTests() {
   });
   await prisma.calendarEvent.create({ data: { appointmentId: appt2.id, userId, syncStatus: "PENDING" } });
 
-  const r5 = await processPendingCalendarEvents();
+  const r5 = await processPendingCalendarEvents(SCOPE);
   assert(r5.failed === 1, "5. Provider failure handled");
   const ev5 = await prisma.calendarEvent.findFirst({ where: { appointmentId: appt2.id } });
   assert(ev5!.syncStatus === "FAILED", "5b. syncStatus is FAILED");

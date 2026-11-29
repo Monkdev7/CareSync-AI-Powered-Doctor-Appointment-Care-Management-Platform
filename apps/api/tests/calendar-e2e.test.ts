@@ -39,6 +39,7 @@ const failures: string[] = [];
 function assert(c: boolean, m: string) { if (c) { console.log(`  ✅ ${m}`); passed++; } else { console.error(`  ❌ ${m}`); failed++; failures.push(m); } }
 
 const P = "cale2e_";
+const SCOPE = { appointment: { patient: { email: { startsWith: P } } } };
 function futureMonday(): string {
   const now = new Date(); const d = now.getDay(); let u = 1 - d; if (u <= 0) u += 7;
   const t = new Date(now); t.setDate(now.getDate() + u); return t.toISOString().split("T")[0];
@@ -57,6 +58,7 @@ const trackingProvider: CalendarProvider = {
   async deleteEvent(googleEventId: string): Promise<void> {
     deletedEvents.push(googleEventId);
   },
+  async updateEvent(): Promise<void> {},
 };
 
 async function cleanup() {
@@ -127,7 +129,7 @@ async function runTests() {
 
   // 3. Process pending calendar events
   createdEvents.length = 0;
-  const syncResult = await processPendingCalendarEvents();
+  const syncResult = await processPendingCalendarEvents(SCOPE);
   assert(syncResult.synced === 2, "3. Both events processed by sync job");
   assert(createdEvents.length === 2, "3b. CalendarProvider.createEvent called twice");
 

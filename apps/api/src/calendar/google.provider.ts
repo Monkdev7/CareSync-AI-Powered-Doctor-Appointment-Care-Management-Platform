@@ -44,6 +44,30 @@ export class GoogleCalendarProvider implements CalendarProvider {
     return event.id;
   }
 
+  async updateEvent(googleEventId: string, data: CalendarEventData): Promise<void> {
+    // events.patch: only the supplied fields are changed
+    const response = await fetch(
+      `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(this.calendarId)}/events/${encodeURIComponent(googleEventId)}`,
+      {
+        method: "PATCH",
+        headers: {
+          Authorization: `Bearer ${this.accessToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          summary: data.summary,
+          description: data.description,
+          start: { dateTime: data.startDateTime, timeZone: "UTC" },
+          end: { dateTime: data.endDateTime, timeZone: "UTC" },
+        }),
+      }
+    );
+    if (!response.ok) {
+      const err = await response.text();
+      throw new Error(`Google Calendar update error: ${response.status} - ${err}`);
+    }
+  }
+
   async deleteEvent(googleEventId: string): Promise<void> {
     const response = await fetch(
       `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(this.calendarId)}/events/${encodeURIComponent(googleEventId)}`,

@@ -38,6 +38,8 @@ const failures: string[] = [];
 function assert(c: boolean, m: string) { if (c) { console.log(`  ✅ ${m}`); passed++; } else { console.error(`  ❌ ${m}`); failed++; failures.push(m); } }
 
 const P = "m11t_";
+// Calendar workers only touch this test's own fixtures, never other local records
+const SCOPE = { appointment: { patient: { email: { startsWith: P } } } };
 const END: Record<string, string> = { "09:00": "09:30", "09:30": "10:00", "10:00": "10:30", "10:30": "11:00", "11:00": "11:30", "11:30": "12:00" };
 
 function futureMonday(): string {
@@ -119,12 +121,13 @@ async function runTests() {
   const provider: CalendarProvider = {
     createEvent: async () => { const id = `gcal-cancel-${++n}`; created.push(id); return id; },
     deleteEvent: async (id: string) => { if (failDelete) throw new Error("Google API down"); deleted.push(id); },
+    updateEvent: async () => {},
   };
   setCalendarProvider(provider);
 
   console.log("\n🧪 PATIENT CANCELLATION + CALENDAR DELETION");
   const a1 = await book(patientToken, d1, "09:00");
-  const sync1 = await processPendingCalendarEvents();
+  const sync1 = await processPendingCalendarEvents(SCOPE);
   assert(sync1.synced >= 2, "0. Calendar events created for the booking before cancellation");
   const evBefore = await events(a1);
   assert(evBefore.length === 2 && evBefore.every((e) => e.syncStatus === "SYNCED" && e.googleEventId), "0b. Both events SYNCED with remote ids");
@@ -154,12 +157,12 @@ async function runTests() {
   assert((await events(a1)).every((e) => e.syncStatus === "PENDING_DELETE"), "2e. Calendar state unchanged by repeat");
 
   console.log("\n🧪 CALENDAR DELETION WORKER");
-  const del1 = await processPendingCalendarDeletions();
+  const del1 = await processPendingCalendarDeletions(SCOPE);
   assert(del1.deleted === 2, "3. Deletion pass deleted both events");
   assert(remoteIds.every((id) => deleted.includes(id)), "3b. Provider.deleteEvent called with each remote id");
   const ev3 = await events(a1);
   assert(ev3.every((e) => e.syncStatus === "DELETED" && e.googleEventId === null), "3c. Events DELETED and remote id cleared");
-  const del2 = await processPendingCalendarDeletions();
+  const del2 = await processPendingCalendarDeletions(SCOPE);
   assert(del2.processed === 0 && deleted.length === 2, "3d. Second pass does nothing (idempotent)");
 
   console.log("\n🧪 SLOT RELEASE");
@@ -230,9 +233,9 @@ async function runTests() {
   const ev5 = await events(a5);
   assert(ev5.every((e) => e.syncStatus === "DELETED" && e.googleEventId === null), "14. Never-synced events go straight to DELETED");
   const createdBefore = created.length;
-  // Other CONFIRMED appointments of this test legitimately still have PENDING events
-  const legitPending = await prisma.calendarEvent.count({ where: { syncStatus: "PENDING", appointment: { status: "CONFIRMED" } } });
-  await processPendingCalendarEvents();
+  // Other CONFIRMED appointments of this test legitimately still have PENDING events (scoped to this test's fixtures)
+  const legitPending = await prisma.calendarEvent.count({ where: { syncStatus: "PENDING", appointment: { status: "CONFIRMED", patient: { email: { startsWith: P } } } } });
+  await processPendingCalendarEvents(SCOPE);
   assert(created.length - createdBefore === legitPending, "14b. Creation worker created events only for CONFIRMED appointments, none for the cancelled one");
   assert((await events(a5)).every((e) => e.syncStatus === "DELETED" && e.googleEventId === null), "14c. Events remain DELETED");
 
@@ -249,10 +252,11 @@ async function runTests() {
       const id = `gcal-race-${++n}`; created.push(id); return id;
     },
     deleteEvent: async (id: string) => { deleted.push(id); },
+    updateEvent: async () => {},
   };
   setCalendarProvider(racingProvider);
   const deletedBefore = deleted.length;
-  await processPendingCalendarEvents();
+  await processPendingCalendarEvents(SCOPE);
   const ev6 = await events(a6);
   assert(deleted.length > deletedBefore, "15. Remote event created during cancellation is deleted");
   assert(ev6.every((e) => e.syncStatus === "DELETED" && e.googleEventId === null), "15b. No event left SYNCED/active for cancelled appointment");
@@ -260,18 +264,18 @@ async function runTests() {
 
   console.log("\n🧪 DELETION FAILURE AND RETRY");
   const a7 = await book(patientToken, d2, "09:00");
-  await processPendingCalendarEvents();
+  await processPendingCalendarEvents(SCOPE);
   await cancel(patientToken, a7);
   failDelete = true;
-  const f1 = await processPendingCalendarDeletions();
+  const f1 = await processPendingCalendarDeletions(SCOPE);
   assert(f1.failed === 2, "16. Failed deletions are reported");
   const ev7 = await events(a7);
   assert(ev7.every((e) => e.syncStatus === "PENDING_DELETE" && e.googleEventId && e.retryCount === 1 && e.errorMessage), "16b. Stays PENDING_DELETE with error and retryCount recorded");
-  const f2 = await processPendingCalendarDeletions();
+  const f2 = await processPendingCalendarDeletions(SCOPE);
   assert(f2.processed === 0, "16c. Backoff prevents immediate retry");
   failDelete = false;
   await prisma.calendarEvent.updateMany({ where: { appointmentId: a7 }, data: { lastSyncAt: new Date(Date.now() - 10 * 60_000) } });
-  const f3 = await processPendingCalendarDeletions();
+  const f3 = await processPendingCalendarDeletions(SCOPE);
   assert(f3.deleted === 2, "16d. Retry succeeds after backoff");
   assert((await events(a7)).every((e) => e.syncStatus === "DELETED" && e.googleEventId === null), "16e. Events DELETED after retry");
 

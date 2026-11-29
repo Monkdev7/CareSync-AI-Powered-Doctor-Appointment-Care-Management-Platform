@@ -27,6 +27,7 @@ enum NotificationType {
   BOOKING_CONFIRMATION
   APPOINTMENT_REMINDER
   CANCELLATION
+  APPOINTMENT_RESCHEDULED
   DOCTOR_LEAVE
   MEDICATION_REMINDER
 }
@@ -67,6 +68,7 @@ enum CalendarSyncStatus {
   FAILED
   PENDING_DELETE
   DELETED
+  PENDING_UPDATE
 }
 
 // ─── MODELS ────────────────────────────────────────────────────────────────────
@@ -185,6 +187,7 @@ model Appointment {
   preVisitSummary   PreVisitSummary?
   visitNote         VisitNote?
   calendarEvents    CalendarEvent[]
+  reschedules       AppointmentReschedule[]
 
   // NOTE: No @@unique here. Double-booking prevention uses a PostgreSQL
   // partial unique index created via custom migration.
@@ -331,6 +334,24 @@ model CalendarConnection {
   updatedAt             DateTime @updatedAt
 
   user User @relation(fields: [userId], references: [id])
+}
+
+/// History of successful reschedules (one row per reschedule).
+model AppointmentReschedule {
+  id               String   @id @default(uuid())
+  appointmentId    String
+  actorId          String
+  oldSlotDate      DateTime @db.Date
+  oldSlotStartTime String
+  oldSlotEndTime   String
+  newSlotDate      DateTime @db.Date
+  newSlotStartTime String
+  newSlotEndTime   String
+  createdAt        DateTime @default(now())
+
+  appointment Appointment @relation(fields: [appointmentId], references: [id])
+
+  @@index([appointmentId])
 }
 
 model CalendarEvent {

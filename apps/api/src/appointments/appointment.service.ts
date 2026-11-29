@@ -1,5 +1,5 @@
 import { prisma } from "../db.js";
-import { getAvailableSlots } from "../availability/availability.service.js";
+import { getAvailableSlots, getGeneratedSlots } from "../availability/availability.service.js";
 import type { CreateHoldInput, ConfirmAppointmentInput } from "./appointment.schemas.js";
 
 const HOLD_DURATION_MINUTES = Number(process.env.SLOT_HOLD_DURATION_MINUTES) || 5;
@@ -314,7 +314,7 @@ export async function cancelAppointment(
       where: {
         appointmentId,
         googleEventId: { not: null },
-        syncStatus: { in: ["PENDING", "SYNCED", "FAILED"] },
+        syncStatus: { in: ["PENDING", "SYNCED", "FAILED", "PENDING_UPDATE"] },
       },
       data: { syncStatus: "PENDING_DELETE", errorMessage: null, retryCount: 0 },
     });
@@ -322,9 +322,205 @@ export async function cancelAppointment(
       where: {
         appointmentId,
         googleEventId: null,
-        syncStatus: { in: ["PENDING", "SYNCED", "FAILED"] },
+        syncStatus: { in: ["PENDING", "SYNCED", "FAILED", "PENDING_UPDATE"] },
       },
       data: { syncStatus: "DELETED", errorMessage: null },
+    });
+  });
+
+  return getAppointmentById(appointmentId);
+}
+
+/**
+ * Reschedule a CONFIRMED appointment to a slot the patient already holds
+ * (same doctor only). The existing Appointment row is updated in place, so the
+ * symptom submission, pre-visit summary and calendar event rows stay attached.
+ *
+ * Transaction steps (any failure rolls back everything, including the hold
+ * consumption, so the original booking and the hold are left untouched):
+ * 1. Lock the appointment row (SELECT ... FOR UPDATE), shared with cancel and
+ *    visit-note creation.
+ * 2. Ownership (patient only, else 404), status CONFIRMED, no visit note, and
+ *    the caller's expected current slot must match (else 409 APPOINTMENT_CHANGED).
+ * 3. Validate the hold (own, unexpired, same doctor, different slot), then
+ *    consume it atomically with DELETE ... RETURNING.
+ * 4. Revalidate doctor activity and that the slot is on the doctor's current
+ *    slot grid (duration, working hours, leave).
+ * 5. Update the slot in place. The partial unique index rejects a slot that
+ *    another CONFIRMED appointment holds (P2002 -> 409 SLOT_ALREADY_BOOKED).
+ * 6. Insert history, notifications (outbox) and queue calendar updates.
+ *
+ * No external call happens inside the transaction.
+ */
+export async function rescheduleAppointment(
+  actor: CancelActor,
+  appointmentId: string,
+  holdId: string,
+  expectedCurrentSlot: { slotDate: string; slotStartTime: string }
+) {
+  await prisma.$transaction(async (tx) => {
+    const locked: Array<{ id: string }> = await tx.$queryRawUnsafe(
+      `SELECT "id" FROM "Appointment" WHERE "id"::text = $1 FOR UPDATE`,
+      appointmentId
+    );
+    if (locked.length === 0) {
+      throw new AppError(404, "NOT_FOUND", "Appointment not found");
+    }
+
+    const appointment = await tx.appointment.findUnique({
+      where: { id: appointmentId },
+      include: {
+        doctorProfile: { select: { userId: true, user: { select: { isActive: true } } } },
+        visitNote: { select: { id: true } },
+      },
+    });
+    if (!appointment || actor.role !== "PATIENT" || appointment.patientId !== actor.id) {
+      throw new AppError(404, "NOT_FOUND", "Appointment not found");
+    }
+    if (appointment.status !== "CONFIRMED") {
+      throw new AppError(
+        409,
+        "INVALID_STATUS",
+        `Only confirmed appointments can be rescheduled (current status: ${appointment.status})`
+      );
+    }
+    if (appointment.visitNote) {
+      throw new AppError(409, "VISIT_NOTE_EXISTS", "Appointment cannot be rescheduled because a visit note already exists");
+    }
+
+    const oldDateStr = appointment.slotDate.toISOString().split("T")[0];
+    if (
+      oldDateStr !== expectedCurrentSlot.slotDate ||
+      appointment.slotStartTime !== expectedCurrentSlot.slotStartTime
+    ) {
+      throw new AppError(409, "APPOINTMENT_CHANGED", "Appointment has changed since it was loaded; please refresh");
+    }
+
+    // Validate the hold before consuming it
+    type HoldRow = { id: string; doctorProfileId: string; slotDate: Date; slotStartTime: string; slotEndTime: string };
+    const holds: HoldRow[] = await tx.$queryRawUnsafe(
+      `SELECT "id", "doctorProfileId", "slotDate", "slotStartTime", "slotEndTime"
+       FROM "SlotHold"
+       WHERE "id"::text = $1 AND "patientId"::text = $2 AND "expiresAt" > NOW()`,
+      holdId,
+      actor.id
+    );
+    if (holds.length === 0) {
+      throw new AppError(409, "HOLD_EXPIRED", "Hold expired or invalid. Please select a new slot.");
+    }
+    const target = holds[0];
+    if (target.doctorProfileId !== appointment.doctorProfileId) {
+      throw new AppError(409, "HOLD_DOCTOR_MISMATCH", "The held slot belongs to a different doctor");
+    }
+    const newDateStr = target.slotDate.toISOString().split("T")[0];
+    if (newDateStr === oldDateStr && target.slotStartTime === appointment.slotStartTime) {
+      throw new AppError(409, "SAME_SLOT", "The held slot is the appointment's current slot");
+    }
+
+    // Atomically consume the hold (id + patient + doctor + unexpired)
+    const consumed: Array<{ id: string }> = await tx.$queryRawUnsafe(
+      `DELETE FROM "SlotHold"
+       WHERE "id"::text = $1
+         AND "patientId"::text = $2
+         AND "doctorProfileId"::text = $3
+         AND "expiresAt" > NOW()
+       RETURNING "id"`,
+      holdId,
+      actor.id,
+      appointment.doctorProfileId
+    );
+    if (consumed.length === 0) {
+      throw new AppError(409, "HOLD_EXPIRED", "Hold expired or invalid. Please select a new slot.");
+    }
+
+    // Revalidate doctor, working hours and leave for the new slot
+    if (!appointment.doctorProfile.user.isActive) {
+      throw new AppError(404, "DOCTOR_NOT_FOUND", "Doctor not found or inactive");
+    }
+    // The held slot must still be on the doctor's CURRENT slot grid: same
+    // consultation duration, aligned to the working-hour windows, fully inside
+    // working hours, and not on a leave date. Reuses the availability logic.
+    const grid = await getGeneratedSlots(tx, appointment.doctorProfileId, target.slotDate);
+    const onGrid = grid.some(
+      (s) => s.startTime === target.slotStartTime && s.endTime === target.slotEndTime
+    );
+    if (!onGrid) {
+      throw new AppError(
+        409,
+        "SLOT_UNAVAILABLE",
+        "This slot is no longer available under the doctor's current schedule"
+      );
+    }
+
+    // Update in place; the partial unique index guards against double-booking
+    try {
+      await tx.appointment.update({
+        where: { id: appointmentId },
+        data: {
+          slotDate: target.slotDate,
+          slotStartTime: target.slotStartTime,
+          slotEndTime: target.slotEndTime,
+        },
+      });
+    } catch (error: any) {
+      if (error?.code === "P2002") {
+        throw new AppError(409, "SLOT_ALREADY_BOOKED", "Appointment slot is no longer available");
+      }
+      throw error;
+    }
+
+    await tx.appointmentReschedule.create({
+      data: {
+        appointmentId,
+        actorId: actor.id,
+        oldSlotDate: appointment.slotDate,
+        oldSlotStartTime: appointment.slotStartTime,
+        oldSlotEndTime: appointment.slotEndTime,
+        newSlotDate: target.slotDate,
+        newSlotStartTime: target.slotStartTime,
+        newSlotEndTime: target.slotEndTime,
+      },
+    });
+
+    const oldWhen = `${oldDateStr} at ${appointment.slotStartTime}`;
+    const newWhen = `${newDateStr} at ${target.slotStartTime}`;
+    await tx.notification.createMany({
+      data: [
+        {
+          userId: appointment.patientId,
+          type: "APPOINTMENT_RESCHEDULED",
+          subject: "Appointment Rescheduled",
+          body: `Your appointment on ${oldWhen} has been rescheduled to ${newWhen}.`,
+          status: "PENDING",
+          referenceId: appointmentId,
+          referenceType: "appointment",
+        },
+        {
+          userId: appointment.doctorProfile.userId,
+          type: "APPOINTMENT_RESCHEDULED",
+          subject: "Appointment Rescheduled",
+          body: `The appointment on ${oldWhen} has been rescheduled by the patient to ${newWhen}.`,
+          status: "PENDING",
+          referenceId: appointmentId,
+          referenceType: "appointment",
+        },
+      ],
+    });
+
+    // Remote event exists: queue an update. Not yet created: stay PENDING (the
+    // creation worker reads the appointment's current slot); touch the row so
+    // an in-flight creation using the old slot is detected (updatedAt guard).
+    await tx.calendarEvent.updateMany({
+      where: {
+        appointmentId,
+        googleEventId: { not: null },
+        syncStatus: { in: ["SYNCED", "PENDING_UPDATE"] },
+      },
+      data: { syncStatus: "PENDING_UPDATE", errorMessage: null, retryCount: 0 },
+    });
+    await tx.calendarEvent.updateMany({
+      where: { appointmentId, googleEventId: null, syncStatus: "PENDING" },
+      data: { errorMessage: null },
     });
   });
 

@@ -14,6 +14,8 @@ export interface CalendarEventData {
 export interface CalendarProvider {
   createEvent(data: CalendarEventData): Promise<string>; // returns googleEventId
   deleteEvent(googleEventId: string): Promise<void>;
+  /** Update an existing remote event's summary, description and times. */
+  updateEvent(googleEventId: string, data: CalendarEventData): Promise<void>;
 }
 
 export class MockCalendarProvider implements CalendarProvider {
@@ -23,6 +25,10 @@ export class MockCalendarProvider implements CalendarProvider {
     return `mock-gcal-event-${this.counter}-${Date.now()}`;
   }
   async deleteEvent(_googleEventId: string): Promise<void> {
+    // No-op in mock
+  }
+
+  async updateEvent(_googleEventId: string, _data: CalendarEventData): Promise<void> {
     // No-op in mock
   }
 }

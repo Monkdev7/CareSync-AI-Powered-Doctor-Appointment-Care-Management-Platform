@@ -1,10 +1,11 @@
 import type { FastifyInstance } from "fastify";
 import { authenticate, requireRole } from "../auth/auth.middleware.js";
-import { createHoldSchema, confirmAppointmentSchema, cancelAppointmentSchema } from "./appointment.schemas.js";
+import { createHoldSchema, confirmAppointmentSchema, cancelAppointmentSchema, rescheduleAppointmentSchema } from "./appointment.schemas.js";
 import {
   createSlotHold,
   confirmAppointment,
   cancelAppointment,
+  rescheduleAppointment,
   getPatientAppointments,
   getDoctorAppointments,
   getAppointmentById,
@@ -142,6 +143,52 @@ export async function appointmentRoutes(app: FastifyInstance): Promise<void> {
         request.log.error(error, "Failed to cancel appointment");
         return reply.status(500).send({
           error: { code: "INTERNAL_ERROR", message: "Failed to cancel appointment" },
+        });
+      }
+    }
+  );
+
+  // POST /api/appointments/:id/reschedule — owning patient moves the appointment to a held slot
+  app.post(
+    "/api/appointments/:id/reschedule",
+    { preHandler: [authenticate, requireRole("PATIENT")] },
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      const parsed = rescheduleAppointmentSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.status(400).send({
+          error: {
+            code: "VALIDATION_ERROR",
+            message: "Invalid request data",
+            details: parsed.error.issues.map((i) => ({
+              field: i.path.join("."),
+              message: i.message,
+            })),
+          },
+        });
+      }
+      try {
+        const appointment = await rescheduleAppointment(
+          { id: request.user!.id, role: request.user!.role },
+          id,
+          parsed.data.holdId,
+          { slotDate: parsed.data.expectedSlotDate, slotStartTime: parsed.data.expectedSlotStartTime }
+        );
+        return reply.status(200).send({ data: appointment });
+      } catch (error: any) {
+        if (error instanceof AppError) {
+          return reply.status(error.statusCode).send({
+            error: { code: error.code, message: error.message },
+          });
+        }
+        if (error.code === "P2002") {
+          return reply.status(409).send({
+            error: { code: "SLOT_ALREADY_BOOKED", message: "Appointment slot is no longer available" },
+          });
+        }
+        request.log.error(error, "Failed to reschedule appointment");
+        return reply.status(500).send({
+          error: { code: "INTERNAL_ERROR", message: "Failed to reschedule appointment" },
         });
       }
     }
