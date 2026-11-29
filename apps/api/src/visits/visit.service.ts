@@ -1,4 +1,5 @@
 import { prisma } from "../db.js";
+import { AppError } from "../appointments/appointment.service.js";
 import type { CreateVisitNoteInput, CreatePrescriptionInput } from "./visit.schemas.js";
 
 function parseDate(s: string): Date {
@@ -6,15 +7,39 @@ function parseDate(s: string): Date {
   return new Date(Date.UTC(y, m - 1, d));
 }
 
+/**
+ * Create a visit note.
+ *
+ * Takes the same appointment row lock (SELECT ... FOR UPDATE) as
+ * cancelAppointment, so the two operations serialize:
+ * - cancellation commits first -> status is CANCELLED here -> 409
+ * - note commits first -> cancellation sees the note -> 409 VISIT_NOTE_EXISTS
+ */
 export async function createVisitNote(appointmentId: string, input: CreateVisitNoteInput) {
-  return prisma.visitNote.create({
-    data: {
-      appointmentId,
-      doctorNotes: input.doctorNotes,
-      diagnosis: input.diagnosis || null,
-      followUpDate: input.followUpDate ? parseDate(input.followUpDate) : null,
-    },
-    include: { prescriptions: { include: { medications: true } } },
+  return prisma.$transaction(async (tx) => {
+    const locked: Array<{ status: string }> = await tx.$queryRawUnsafe(
+      `SELECT "status"::text AS "status" FROM "Appointment" WHERE "id"::text = $1 FOR UPDATE`,
+      appointmentId
+    );
+    if (locked.length === 0) {
+      throw new AppError(404, "NOT_FOUND", "Appointment not found");
+    }
+    if (locked[0].status === "CANCELLED") {
+      throw new AppError(409, "APPOINTMENT_CANCELLED", "Cannot add a visit note to a cancelled appointment");
+    }
+    const existing = await tx.visitNote.findUnique({ where: { appointmentId }, select: { id: true } });
+    if (existing) {
+      throw new AppError(409, "DUPLICATE", "Visit note already exists for this appointment");
+    }
+    return tx.visitNote.create({
+      data: {
+        appointmentId,
+        doctorNotes: input.doctorNotes,
+        diagnosis: input.diagnosis || null,
+        followUpDate: input.followUpDate ? parseDate(input.followUpDate) : null,
+      },
+      include: { prescriptions: { include: { medications: true } } },
+    });
   });
 }
 

@@ -201,6 +201,136 @@ export async function confirmAppointment(
   });
 }
 
+export interface CancelActor {
+  id: string;
+  role: "PATIENT" | "DOCTOR" | "ADMIN";
+}
+
+/**
+ * Cancel a CONFIRMED appointment (patient owner or assigned doctor only).
+ *
+ * Transaction steps:
+ * 1. Lock the appointment row (SELECT ... FOR UPDATE). Concurrent cancels and
+ *    in-flight visit-note inserts (FK key-share lock) serialize on this lock.
+ * 2. Authorise (404 for non-owners, matching existing conventions).
+ * 3. Already CANCELLED -> idempotent success, no side effects.
+ *    Any other non-CONFIRMED status -> 409. Existing visit note -> 409.
+ * 4. Conditional update CONFIRMED -> CANCELLED (releases the slot: the partial
+ *    unique index and availability both only consider CONFIRMED rows).
+ * 5. Insert CANCELLATION notifications (outbox) for patient and doctor.
+ * 6. Queue calendar deletion: events with a remote id -> PENDING_DELETE,
+ *    events without one -> DELETED.
+ *
+ * No email or calendar API call happens here; background workers do that.
+ */
+export async function cancelAppointment(
+  actor: CancelActor,
+  appointmentId: string,
+  reason?: string
+) {
+  const cleanReason = reason?.trim() ? reason.trim().slice(0, 500) : null;
+
+  await prisma.$transaction(async (tx) => {
+    const locked: Array<{ id: string }> = await tx.$queryRawUnsafe(
+      `SELECT "id" FROM "Appointment" WHERE "id"::text = $1 FOR UPDATE`,
+      appointmentId
+    );
+    if (locked.length === 0) {
+      throw new AppError(404, "NOT_FOUND", "Appointment not found");
+    }
+
+    const appointment = await tx.appointment.findUnique({
+      where: { id: appointmentId },
+      include: {
+        doctorProfile: { select: { userId: true } },
+        visitNote: { select: { id: true } },
+      },
+    });
+    if (!appointment) {
+      throw new AppError(404, "NOT_FOUND", "Appointment not found");
+    }
+
+    const isPatientOwner = actor.role === "PATIENT" && appointment.patientId === actor.id;
+    const isAssignedDoctor = actor.role === "DOCTOR" && appointment.doctorProfile.userId === actor.id;
+    if (!isPatientOwner && !isAssignedDoctor) {
+      throw new AppError(404, "NOT_FOUND", "Appointment not found");
+    }
+
+    // Repeated cancellation: success without duplicate side effects
+    if (appointment.status === "CANCELLED") return;
+
+    if (appointment.status !== "CONFIRMED") {
+      throw new AppError(
+        409,
+        "INVALID_STATUS",
+        `Only confirmed appointments can be cancelled (current status: ${appointment.status})`
+      );
+    }
+    if (appointment.visitNote) {
+      throw new AppError(
+        409,
+        "VISIT_NOTE_EXISTS",
+        "Appointment cannot be cancelled because a visit note already exists"
+      );
+    }
+
+    const updated = await tx.appointment.updateMany({
+      where: { id: appointmentId, status: "CONFIRMED" },
+      data: { status: "CANCELLED", cancellationReason: cleanReason },
+    });
+    if (updated.count === 0) {
+      throw new AppError(409, "INVALID_STATUS", "Appointment status changed; please retry");
+    }
+
+    const dateStr = appointment.slotDate.toISOString().split("T")[0];
+    const when = `${dateStr} at ${appointment.slotStartTime}`;
+    const byLabel = actor.role === "PATIENT" ? "the patient" : "the doctor";
+    const reasonSuffix = cleanReason ? ` Reason: ${cleanReason}` : "";
+    await tx.notification.createMany({
+      data: [
+        {
+          userId: appointment.patientId,
+          type: "CANCELLATION",
+          subject: "Appointment Cancelled",
+          body: `Your appointment on ${when} has been cancelled by ${byLabel}.${reasonSuffix}`,
+          status: "PENDING",
+          referenceId: appointment.id,
+          referenceType: "appointment",
+        },
+        {
+          userId: appointment.doctorProfile.userId,
+          type: "CANCELLATION",
+          subject: "Appointment Cancelled",
+          body: `The appointment on ${when} has been cancelled by ${byLabel}.${reasonSuffix}`,
+          status: "PENDING",
+          referenceId: appointment.id,
+          referenceType: "appointment",
+        },
+      ],
+    });
+
+    // Queue calendar deletion (leave any already-DELETED events untouched)
+    await tx.calendarEvent.updateMany({
+      where: {
+        appointmentId,
+        googleEventId: { not: null },
+        syncStatus: { in: ["PENDING", "SYNCED", "FAILED"] },
+      },
+      data: { syncStatus: "PENDING_DELETE", errorMessage: null, retryCount: 0 },
+    });
+    await tx.calendarEvent.updateMany({
+      where: {
+        appointmentId,
+        googleEventId: null,
+        syncStatus: { in: ["PENDING", "SYNCED", "FAILED"] },
+      },
+      data: { syncStatus: "DELETED", errorMessage: null },
+    });
+  });
+
+  return getAppointmentById(appointmentId);
+}
+
 /**
  * Delete expired slot holds. Safe to run repeatedly (idempotent).
  */

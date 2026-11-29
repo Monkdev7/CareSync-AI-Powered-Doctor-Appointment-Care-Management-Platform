@@ -65,6 +65,8 @@ enum CalendarSyncStatus {
   PENDING
   SYNCED
   FAILED
+  PENDING_DELETE
+  DELETED
 }
 
 // ─── MODELS ────────────────────────────────────────────────────────────────────

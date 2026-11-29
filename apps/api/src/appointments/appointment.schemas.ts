@@ -18,5 +18,10 @@ export const confirmAppointmentSchema = z.object({
   additionalNotes: z.string().max(2000).optional(),
 });
 
+export const cancelAppointmentSchema = z.object({
+  reason: z.string().trim().max(500, "Reason must be at most 500 characters").optional(),
+});
+
+export type CancelAppointmentInput = z.infer<typeof cancelAppointmentSchema>;
 export type CreateHoldInput = z.infer<typeof createHoldSchema>;
 export type ConfirmAppointmentInput = z.infer<typeof confirmAppointmentSchema>;

@@ -25,7 +25,8 @@
     "test:calendar": "tsx tests/calendar.test.ts",
     "test:calendar-e2e": "tsx tests/calendar-e2e.test.ts",
     "test:integration": "tsx tests/integration.test.ts",
-    "test": "tsx tests/db-constraints.test.ts && tsx tests/auth.test.ts && tsx tests/doctors.test.ts && tsx tests/appointments.test.ts && tsx tests/llm.test.ts && tsx tests/visits.test.ts && tsx tests/leaves.test.ts && tsx tests/notifications.test.ts && tsx tests/calendar.test.ts && tsx tests/integration.test.ts"
+    "test:appointment-cancel": "tsx tests/appointment-cancel.test.ts",
+    "test": "tsx tests/db-constraints.test.ts && tsx tests/auth.test.ts && tsx tests/doctors.test.ts && tsx tests/appointments.test.ts && tsx tests/llm.test.ts && tsx tests/visits.test.ts && tsx tests/leaves.test.ts && tsx tests/notifications.test.ts && tsx tests/calendar.test.ts && tsx tests/integration.test.ts && tsx tests/appointment-cancel.test.ts"
   },
   "prisma": {
     "seed": "tsx prisma/seed.ts"

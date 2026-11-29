@@ -3,6 +3,7 @@ import { authenticate, requireRole } from "../auth/auth.middleware.js";
 import { createVisitNoteSchema, createPrescriptionSchema } from "./visit.schemas.js";
 import { createVisitNote, getVisitNote, createPrescription } from "./visit.service.js";
 import { generatePostVisitSummary } from "../llm/post-visit-summary.js";
+import { AppError } from "../appointments/appointment.service.js";
 import { prisma } from "../db.js";
 
 async function getDoctorProfileId(userId: string): Promise<string | null> {
@@ -43,8 +44,16 @@ export async function visitRoutes(app: FastifyInstance): Promise<void> {
         });
       }
 
-      const note = await createVisitNote(id, parsed.data);
-      return reply.status(201).send({ data: note });
+      try {
+        const note = await createVisitNote(id, parsed.data);
+        return reply.status(201).send({ data: note });
+      } catch (error: any) {
+        if (error instanceof AppError) {
+          return reply.status(error.statusCode).send({ error: { code: error.code, message: error.message } });
+        }
+        request.log.error(error, "Failed to create visit note");
+        return reply.status(500).send({ error: { code: "INTERNAL_ERROR", message: "Failed to create visit note" } });
+      }
     }
   );
 

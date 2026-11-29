@@ -53,7 +53,8 @@ export class GoogleCalendarProvider implements CalendarProvider {
       }
     );
 
-    if (!response.ok && response.status !== 404) {
+    // 404 (not found) and 410 (already deleted) mean the event is gone: success
+    if (!response.ok && response.status !== 404 && response.status !== 410) {
       throw new Error(`Google Calendar delete error: ${response.status}`);
     }
   }

@@ -1,9 +1,10 @@
 import type { FastifyInstance } from "fastify";
 import { authenticate, requireRole } from "../auth/auth.middleware.js";
-import { createHoldSchema, confirmAppointmentSchema } from "./appointment.schemas.js";
+import { createHoldSchema, confirmAppointmentSchema, cancelAppointmentSchema } from "./appointment.schemas.js";
 import {
   createSlotHold,
   confirmAppointment,
+  cancelAppointment,
   getPatientAppointments,
   getDoctorAppointments,
   getAppointmentById,
@@ -101,6 +102,46 @@ export async function appointmentRoutes(app: FastifyInstance): Promise<void> {
         request.log.error(error, "Failed to confirm appointment");
         return reply.status(500).send({
           error: { code: "INTERNAL_ERROR", message: "Failed to confirm appointment" },
+        });
+      }
+    }
+  );
+
+  // POST /api/appointments/:id/cancel — owning patient or assigned doctor cancels
+  app.post(
+    "/api/appointments/:id/cancel",
+    { preHandler: [authenticate, requireRole("PATIENT", "DOCTOR")] },
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      const parsed = cancelAppointmentSchema.safeParse(request.body ?? {});
+      if (!parsed.success) {
+        return reply.status(400).send({
+          error: {
+            code: "VALIDATION_ERROR",
+            message: "Invalid request data",
+            details: parsed.error.issues.map((i) => ({
+              field: i.path.join("."),
+              message: i.message,
+            })),
+          },
+        });
+      }
+      try {
+        const appointment = await cancelAppointment(
+          { id: request.user!.id, role: request.user!.role },
+          id,
+          parsed.data.reason
+        );
+        return reply.status(200).send({ data: appointment });
+      } catch (error: any) {
+        if (error instanceof AppError) {
+          return reply.status(error.statusCode).send({
+            error: { code: error.code, message: error.message },
+          });
+        }
+        request.log.error(error, "Failed to cancel appointment");
+        return reply.status(500).send({
+          error: { code: "INTERNAL_ERROR", message: "Failed to cancel appointment" },
         });
       }
     }
