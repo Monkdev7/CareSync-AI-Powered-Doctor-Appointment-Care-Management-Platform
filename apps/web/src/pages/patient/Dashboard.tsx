@@ -1,6 +1,7 @@
 import { useState, useEffect } from "react";
 import { useAuth } from "../../context/AuthContext";
 import { api } from "../../api";
+import CalendarConnection from "../../components/CalendarConnection";
 import { LayoutDashboard, Search, Calendar, Pill, Bell, User, LogOut, Clock, ClipboardList, ArrowLeft, Stethoscope, Activity } from "lucide-react";
 
 export default function PatientDashboard() {
@@ -74,6 +75,7 @@ export default function PatientDashboard() {
           {view==="overview"&&(<>
             <p style={{fontSize:14,fontWeight:600,marginBottom:4}}>Good morning, {user?.firstName}</p>
             <p className="text-muted mb-lg" style={{fontSize:12}}>Here's your healthcare overview.</p>
+            <CalendarConnection />
             <div className="stats">
               <div className="stat"><div className="stat-label">Upcoming</div><div className="stat-value">{upcoming.length}</div></div>
               <div className="stat"><div className="stat-label">Completed</div><div className="stat-value">{completed.length}</div></div>

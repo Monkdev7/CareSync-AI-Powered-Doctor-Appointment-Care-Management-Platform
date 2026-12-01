@@ -1,6 +1,7 @@
 import { useState, useEffect } from "react";
 import { useAuth } from "../../context/AuthContext";
 import { api } from "../../api";
+import CalendarConnection from "../../components/CalendarConnection";
 import { LayoutDashboard, Calendar, ClipboardList, FileText, LogOut, ArrowLeft, Activity, Stethoscope, Users } from "lucide-react";
 
 export default function DoctorDashboard() {
@@ -46,6 +47,7 @@ export default function DoctorDashboard() {
         <header className="topbar"><span className="topbar-title">{view==="schedule"?"Schedule":"Patient Appointment"}</span></header>
         <div className="content">
           {view==="schedule"&&(<>
+            <CalendarConnection />
             <div className="stats" style={{gridTemplateColumns:"repeat(3,1fr)"}}>
               <div className="stat"><div className="stat-label">Today's patients</div><div className="stat-value">{confirmed.length}</div></div>
               <div className="stat"><div className="stat-label">Completed</div><div className="stat-value">{appointments.filter(a=>a.status==="COMPLETED").length}</div></div>
