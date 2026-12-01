@@ -2,11 +2,13 @@ import { useState, useEffect } from "react";
 import { useAuth } from "../../context/AuthContext";
 import { api } from "../../api";
 import CalendarConnection from "../../components/CalendarConnection";
-import { LayoutDashboard, Calendar, ClipboardList, FileText, LogOut, ArrowLeft, Activity, Stethoscope, Users } from "lucide-react";
+import NotificationsPanel from "../../components/NotificationsPanel";
+import UnreadBadge from "../../components/UnreadBadge";
+import { LayoutDashboard, Calendar, ClipboardList, FileText, LogOut, ArrowLeft, Activity, Stethoscope, Users, Bell } from "lucide-react";
 
 export default function DoctorDashboard() {
   const { user, token, logout } = useAuth();
-  const [view, setView] = useState<"schedule"|"selected">("schedule");
+  const [view, setView] = useState<"schedule"|"selected"|"notifications">("schedule");
   const [appointments, setAppointments] = useState<any[]>([]);
   const [selected, setSelected] = useState<any>(null);
   const [preSummary, setPreSummary] = useState<any>(null);
@@ -35,6 +37,7 @@ export default function DoctorDashboard() {
             <button className="sidebar-link"><Users size={16}/>Patients</button>
             <button className="sidebar-link"><FileText size={16}/>Visit Notes</button>
             <button className="sidebar-link"><ClipboardList size={16}/>Prescriptions</button>
+            <button className={`sidebar-link ${view==="notifications"?"active":""}`} onClick={()=>{setView("notifications");setSelected(null);}}><Bell size={16}/>Notifications</button>
           </div>
         </nav>
         <div className="sidebar-footer">
@@ -44,7 +47,9 @@ export default function DoctorDashboard() {
       </aside>
 
       <div className="main-area">
-        <header className="topbar"><span className="topbar-title">{view==="schedule"?"Schedule":"Patient Appointment"}</span></header>
+        <header className="topbar"><span className="topbar-title">{view==="schedule"?"Schedule":view==="notifications"?"Notifications":"Patient Appointment"}</span>
+          <div className="topbar-right"><button className="btn btn-ghost btn-sm" aria-label="Notifications" style={{position:"relative"}} onClick={()=>{setView("notifications");setSelected(null);}}><Bell size={14}/><UnreadBadge/></button></div>
+        </header>
         <div className="content">
           {view==="schedule"&&(<>
             <CalendarConnection />
@@ -90,6 +95,12 @@ export default function DoctorDashboard() {
                 </>)}
               </div>
             </div>
+          </>)}
+
+          {view==="notifications"&&(<>
+            <p style={{fontSize:14,fontWeight:600,marginBottom:4}}>Notifications</p>
+            <p className="text-muted mb-lg" style={{fontSize:12}}>Bookings, cancellations and reschedules for your patients.</p>
+            <NotificationsPanel/>
           </>)}
         </div>
       </div>

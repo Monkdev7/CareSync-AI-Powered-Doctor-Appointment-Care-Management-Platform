@@ -4,6 +4,9 @@ import { api } from "../../api";
 import CalendarConnection from "../../components/CalendarConnection";
 import AppointmentActions from "../../components/AppointmentActions";
 import MedicationsList from "../../components/MedicationsList";
+import NotificationsPanel from "../../components/NotificationsPanel";
+import UnreadBadge from "../../components/UnreadBadge";
+import { unreadEvents } from "../../components/notifications.logic";
 import { LayoutDashboard, Search, Calendar, Pill, Bell, User, LogOut, Clock, ClipboardList, ArrowLeft, Stethoscope, Activity } from "lucide-react";
 
 export default function PatientDashboard() {
@@ -11,7 +14,6 @@ export default function PatientDashboard() {
   const [view, setView] = useState<"overview"|"doctors"|"appointments"|"book"|"medications"|"notifications">("overview");
   const [doctors, setDoctors] = useState<any[]>([]);
   const [appointments, setAppointments] = useState<any[]>([]);
-  const [notifications, setNotifications] = useState<any[]>([]);
   const [selectedDoctor, setSelectedDoctor] = useState<any>(null);
   const [slots, setSlots] = useState<any[]>([]);
   const [date, setDate] = useState(()=>{ const d=new Date(); d.setDate(d.getDate()+1); return d.toISOString().split("T")[0]; });
@@ -22,17 +24,17 @@ export default function PatientDashboard() {
   const [apptDetail, setApptDetail] = useState<any>(null);
   const [loading, setLoading] = useState(false);
 
-  useEffect(()=>{ loadDoctors(); loadAppointments(); loadNotifications(); },[]);
+  useEffect(()=>{ loadDoctors(); loadAppointments(); },[]);
   const loadDoctors=async()=>{ setLoading(true); const r=await api.get("/api/doctors",token); if(r.data) setDoctors(r.data); setLoading(false); };
   const loadAppointments=async()=>{ const r=await api.get("/api/appointments",token); if(r.data) setAppointments(r.data); };
-  const loadNotifications=async()=>{ const r=await api.get("/api/notifications",token); if(r.data) setNotifications(r.data); };
   const loadSlots=async(id:string,d:string)=>{ const r=await api.get(`/api/doctors/${id}/availability?date=${d}`,token); if(r.data) setSlots(r.data.slots||[]); else setSlots([]); };
   const selectDoc=(d:any)=>{ setSelectedDoctor(d); setView("book"); setHoldId(null); setSymptoms(""); setMsg(""); loadSlots(d.id,date); };
   const holdSlot=async(s:any)=>{ setMsg(""); const r=await api.post("/api/appointments/hold",{doctorProfileId:selectedDoctor.id,slotDate:date,slotStartTime:s.startTime,slotEndTime:s.endTime},token); if(r.data){setHoldId(r.data.id);setMsg("Slot reserved. Complete booking within 5 minutes.");setMsgType("success");}else{setMsg(r.error?.message||"Unavailable");setMsgType("error");}};
   const confirm=async()=>{ if(!holdId||!symptoms)return; const r=await api.post("/api/appointments/confirm",{holdId,symptoms},token); if(r.data){setMsg("Appointment confirmed.");setMsgType("success");setHoldId(null);setSymptoms("");loadAppointments();setTimeout(()=>{setView("appointments");setApptDetail(null);},1000);}else{setMsg(r.error?.message||"Failed");setMsgType("error");}};
   const viewDetail=async(id:string)=>{ const r=await api.get(`/api/appointments/${id}`,token); if(r.data){const ps=await api.get(`/api/appointments/${id}/post-summary`,token);setApptDetail({...r.data,postSummary:ps.data});setView("appointments");}};
 
-  const refreshAfterChange=async(id:string)=>{ await Promise.all([loadAppointments(),loadNotifications()]); await viewDetail(id); };
+  // Cancelling or rescheduling creates notifications: refresh the list data and the header unread count
+  const refreshAfterChange=async(id:string)=>{ unreadEvents.emit(); await loadAppointments(); await viewDetail(id); };
   const upcoming=appointments.filter(a=>a.status==="CONFIRMED");
   const completed=appointments.filter(a=>a.status==="COMPLETED");
   const initials=user?`${user.firstName[0]}${user.lastName[0]}`:"";
@@ -68,7 +70,7 @@ export default function PatientDashboard() {
         <header className="topbar">
           <span className="topbar-title">{nav.find(n=>n.id===view)?.label||(view==="book"?"Book Appointment":"Details")}</span>
           <div className="topbar-right">
-            <button className="btn btn-ghost btn-sm" onClick={()=>setView("notifications")}><Bell size={14}/></button>
+            <button className="btn btn-ghost btn-sm" aria-label="Notifications" style={{position:"relative"}} onClick={()=>setView("notifications")}><Bell size={14}/><UnreadBadge/></button>
             <div className="doc-av" style={{width:28,height:28,fontSize:10}}>{initials}</div>
           </div>
         </header>
@@ -189,8 +191,7 @@ export default function PatientDashboard() {
           {view==="notifications"&&(<>
             <p style={{fontSize:14,fontWeight:600,marginBottom:4}}>Notifications</p>
             <p className="text-muted mb-lg" style={{fontSize:12}}>Stay updated on your healthcare activity.</p>
-            {notifications.length===0?<div className="card"><div className="empty"><Bell size={24}/><h3>No notifications</h3><p>You'll receive updates about appointments and medications here.</p></div></div>:
-            <div>{notifications.map((n:any)=><div key={n.id} className="appt-row" style={{cursor:"default"}}><div className="appt-info"><h4>{n.subject}</h4><p>{n.body?.slice(0,80)}</p></div><span className={`badge badge-${n.status.toLowerCase()}`}>{n.status}</span></div>)}</div>}
+            <NotificationsPanel/>
           </>)}
         </div>
       </div>
