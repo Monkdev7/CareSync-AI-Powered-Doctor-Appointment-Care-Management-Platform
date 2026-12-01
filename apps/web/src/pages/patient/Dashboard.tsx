@@ -2,6 +2,7 @@ import { useState, useEffect } from "react";
 import { useAuth } from "../../context/AuthContext";
 import { api } from "../../api";
 import CalendarConnection from "../../components/CalendarConnection";
+import AppointmentActions from "../../components/AppointmentActions";
 import { LayoutDashboard, Search, Calendar, Pill, Bell, User, LogOut, Clock, ClipboardList, ArrowLeft, Stethoscope, Activity } from "lucide-react";
 
 export default function PatientDashboard() {
@@ -30,6 +31,7 @@ export default function PatientDashboard() {
   const confirm=async()=>{ if(!holdId||!symptoms)return; const r=await api.post("/api/appointments/confirm",{holdId,symptoms},token); if(r.data){setMsg("Appointment confirmed.");setMsgType("success");setHoldId(null);setSymptoms("");loadAppointments();setTimeout(()=>{setView("appointments");setApptDetail(null);},1000);}else{setMsg(r.error?.message||"Failed");setMsgType("error");}};
   const viewDetail=async(id:string)=>{ const r=await api.get(`/api/appointments/${id}`,token); if(r.data){const ps=await api.get(`/api/appointments/${id}/post-summary`,token);setApptDetail({...r.data,postSummary:ps.data});setView("appointments");}};
 
+  const refreshAfterChange=async(id:string)=>{ await Promise.all([loadAppointments(),loadNotifications()]); await viewDetail(id); };
   const upcoming=appointments.filter(a=>a.status==="CONFIRMED");
   const completed=appointments.filter(a=>a.status==="COMPLETED");
   const initials=user?`${user.firstName[0]}${user.lastName[0]}`:"";
@@ -171,7 +173,7 @@ export default function PatientDashboard() {
                   <div className="ai-section"><div className="ai-label"><Activity size={12}/>AI Post-Visit Summary</div><p><strong>Summary:</strong> {apptDetail.postSummary.patientExplanation}</p><p><strong>Medications:</strong> {apptDetail.postSummary.medicationSchedule}</p><p><strong>Follow-up:</strong> {apptDetail.postSummary.followUpSteps}</p><p className="ai-disclaimer">AI-generated — not a medical diagnosis. Consult your doctor.</p></div>
                 )}
               </div>
-              <div><div className="card"><div className="card-title">Timeline</div><div style={{fontSize:11,color:"var(--text-3)"}}><p style={{padding:"6px 0",borderBottom:"1px solid var(--border)"}}>Appointment booked</p><p style={{padding:"6px 0",borderBottom:"1px solid var(--border)"}}>Symptoms submitted</p><p style={{padding:"6px 0"}}>Status: {apptDetail.status}</p></div></div></div>
+              <div><AppointmentActions key={apptDetail.id} appointment={apptDetail} onChanged={refreshAfterChange}/><div className="card"><div className="card-title">Timeline</div><div style={{fontSize:11,color:"var(--text-3)"}}><p style={{padding:"6px 0",borderBottom:"1px solid var(--border)"}}>Appointment booked</p><p style={{padding:"6px 0",borderBottom:"1px solid var(--border)"}}>Symptoms submitted</p><p style={{padding:"6px 0"}}>Status: {apptDetail.status}</p></div></div></div>
             </div>
           </>)}
 

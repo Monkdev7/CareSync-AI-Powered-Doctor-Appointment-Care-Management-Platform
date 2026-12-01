@@ -7,7 +7,8 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "test": "pnpm run test:calendar-connection && pnpm run test:working-hours",
+    "test": "pnpm run test:calendar-connection && pnpm run test:working-hours && pnpm run test:appointment-actions",
+    "test:appointment-actions": "pnpm --filter @healthcare/api exec tsx --tsconfig ../web/tsconfig.json ../web/tests/appointment-actions.test.tsx",
     "test:calendar-connection": "pnpm --filter @healthcare/api exec tsx --tsconfig ../web/tsconfig.json ../web/tests/calendar-connection.test.tsx",
     "test:working-hours": "pnpm --filter @healthcare/api exec tsx --tsconfig ../web/tsconfig.json ../web/tests/working-hours.test.tsx"
   },
