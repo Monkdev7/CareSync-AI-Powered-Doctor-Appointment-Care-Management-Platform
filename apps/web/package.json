@@ -7,7 +7,9 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "test": "pnpm --filter @healthcare/api exec tsx --tsconfig ../web/tsconfig.json ../web/tests/calendar-connection.test.tsx"
+    "test": "pnpm run test:calendar-connection && pnpm run test:working-hours",
+    "test:calendar-connection": "pnpm --filter @healthcare/api exec tsx --tsconfig ../web/tsconfig.json ../web/tests/calendar-connection.test.tsx",
+    "test:working-hours": "pnpm --filter @healthcare/api exec tsx --tsconfig ../web/tsconfig.json ../web/tests/working-hours.test.tsx"
   },
   "dependencies": {
     "lucide-react": "^1.34.0",

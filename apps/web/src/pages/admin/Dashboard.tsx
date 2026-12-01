@@ -1,22 +1,43 @@
 import { useState, useEffect } from "react";
 import { useAuth } from "../../context/AuthContext";
 import { api } from "../../api";
-import { LayoutDashboard, Users, UserPlus, CalendarOff, Settings, LogOut, Activity } from "lucide-react";
+import { LayoutDashboard, Users, UserPlus, CalendarOff, Clock, Settings, LogOut, Activity } from "lucide-react";
+import WorkingHoursManager from "../../components/WorkingHoursManager";
+import WorkingHoursEditor from "../../components/WorkingHoursEditor";
+import { createDoctorWithSchedule, defaultSchedule, partialSuccessMessage, retryScheduleSave, validateSchedule, type DayId, type DaySchedule } from "../../components/workingHours.logic";
 
 export default function AdminDashboard() {
   const { user, token, logout } = useAuth();
-  const [view, setView] = useState<"overview"|"doctors"|"create"|"leave">("overview");
+  const [view, setView] = useState<"overview"|"doctors"|"create"|"hours"|"leave">("overview");
   const [doctors, setDoctors] = useState<any[]>([]);
   const [specs, setSpecs] = useState<any[]>([]);
   const [msg, setMsg] = useState("");
   const [msgType, setMsgType] = useState<"success"|"error">("success");
   const [docForm, setDocForm] = useState({email:"",password:"",firstName:"",lastName:"",specialisationId:"",qualifications:"MD",bio:"",consultationDurationMin:30});
+  const [schedule, setSchedule] = useState<DaySchedule[]>(defaultSchedule());
+  const [creating, setCreating] = useState(false);
+  const [createdDoc, setCreatedDoc] = useState<{id:string;name:string}|null>(null);
+  const [hoursDoctorId, setHoursDoctorId] = useState("");
   const [leaveForm, setLeaveForm] = useState({doctorId:"",startDate:"",endDate:"",reason:""});
 
   useEffect(()=>{ loadDoctors();loadSpecs(); },[]);
   const loadDoctors=async()=>{ const r=await api.get("/api/doctors",token);if(r.data)setDoctors(r.data); };
   const loadSpecs=async()=>{ const r=await api.get("/api/specialisations",token);if(r.data)setSpecs(r.data); };
-  const createDoctor=async(e:React.FormEvent)=>{ e.preventDefault();setMsg(""); const r=await api.post("/api/doctors",{...docForm,qualifications:docForm.qualifications.split(",").map(s=>s.trim()),consultationDurationMin:Number(docForm.consultationDurationMin)},token); if(r.data){setMsg("Doctor registered.");setMsgType("success");loadDoctors();setView("doctors");}else{setMsg(r.error?.details?.map((d:any)=>d.message).join(". ")||r.error?.message||"Failed");setMsgType("error");}};
+  const scheduleCheck=validateSchedule(schedule,Number(docForm.consultationDurationMin));
+  const onScheduleChange=(day:DayId,patch:Partial<Pick<DaySchedule,"enabled"|"start"|"end">>)=>setSchedule(prev=>prev.map(d=>d.day===day?{...d,...patch}:d));
+  const resetCreateForm=()=>{ setDocForm({email:"",password:"",firstName:"",lastName:"",specialisationId:"",qualifications:"MD",bio:"",consultationDurationMin:30});setSchedule(defaultSchedule());setCreatedDoc(null); };
+  const createDoctor=async(e:React.FormEvent)=>{ e.preventDefault();setMsg("");setCreating(true);
+    const duration=Number(docForm.consultationDurationMin);
+    if(createdDoc){ // the account already exists: retry only the schedule, never create a second doctor
+      const r=await retryScheduleSave(api,token,createdDoc.id,schedule,duration); setCreating(false);
+      if(r.ok){setMsg(`Doctor registered and working hours saved for ${createdDoc.name}.`);setMsgType("success");resetCreateForm();loadDoctors();setView("doctors");}
+      else{setMsg(partialSuccessMessage(r.message));setMsgType("error");}
+      return; }
+    const r=await createDoctorWithSchedule(api,token,{...docForm,qualifications:docForm.qualifications.split(",").map(s=>s.trim()),consultationDurationMin:duration},schedule); setCreating(false);
+    if(r.stage==="complete"){setMsg("Doctor registered and working hours saved.");setMsgType("success");resetCreateForm();loadDoctors();setView("doctors");}
+    else if(r.stage==="schedule-failed"){setCreatedDoc({id:r.doctorId,name:`Dr. ${docForm.firstName} ${docForm.lastName}`});loadDoctors();setMsg(partialSuccessMessage(r.message));setMsgType("error");}
+    else if(r.stage==="invalid"){setMsg("Fix the working-hours problems below before creating the doctor.");setMsgType("error");}
+    else{setMsg(r.message);setMsgType("error");} };
   const createLeave=async(e:React.FormEvent)=>{ e.preventDefault();setMsg(""); const r=await api.post(`/api/doctors/${leaveForm.doctorId}/leave`,{startDate:leaveForm.startDate,endDate:leaveForm.endDate,reason:leaveForm.reason},token); if(r.data){setMsg("Leave created. Affected appointments cancelled.");setMsgType("success");}else{setMsg(r.error?.message||"Failed");setMsgType("error");}};
   const initials=user?`${user.firstName[0]}${user.lastName[0]}`:"";
 
@@ -24,6 +45,7 @@ export default function AdminDashboard() {
     {id:"overview",icon:LayoutDashboard,label:"Overview"},
     {id:"doctors",icon:Users,label:"Doctors"},
     {id:"create",icon:UserPlus,label:"Add Doctor"},
+    {id:"hours",icon:Clock,label:"Working Hours"},
     {id:"leave",icon:CalendarOff,label:"Leave Management"},
   ];
 
@@ -65,18 +87,28 @@ export default function AdminDashboard() {
             </div>
           </>)}
 
-          {view==="create"&&(<div className="card" style={{maxWidth:560}}>
+          {view==="create"&&(<div className="card" style={{maxWidth:640}}>
             <div className="card-title">Register New Doctor</div>
             <div className="card-subtitle">Create a doctor account with profile and credentials.</div>
-            <form onSubmit={createDoctor}>
+            <form onSubmit={createDoctor}><fieldset disabled={creating||!!createdDoc} style={{border:0,padding:0,margin:0,minWidth:0}}>
               <div className="form-row"><div className="form-group"><label className="form-label">First name</label><input value={docForm.firstName} onChange={e=>setDocForm({...docForm,firstName:e.target.value})} required/></div><div className="form-group"><label className="form-label">Last name</label><input value={docForm.lastName} onChange={e=>setDocForm({...docForm,lastName:e.target.value})} required/></div></div>
               <div className="form-group"><label className="form-label">Email</label><input value={docForm.email} onChange={e=>setDocForm({...docForm,email:e.target.value})} type="email" required/></div>
               <div className="form-group"><label className="form-label">Password</label><input value={docForm.password} onChange={e=>setDocForm({...docForm,password:e.target.value})} type="password" required/></div>
               <div className="form-row"><div className="form-group"><label className="form-label">Specialisation</label><select value={docForm.specialisationId} onChange={e=>setDocForm({...docForm,specialisationId:e.target.value})} required><option value="">Select...</option>{specs.map(s=><option key={s.id} value={s.id}>{s.name}</option>)}</select></div><div className="form-group"><label className="form-label">Duration (min)</label><input type="number" value={docForm.consultationDurationMin} onChange={e=>setDocForm({...docForm,consultationDurationMin:Number(e.target.value)})}/></div></div>
               <div className="form-group"><label className="form-label">Qualifications (comma-separated)</label><input value={docForm.qualifications} onChange={e=>setDocForm({...docForm,qualifications:e.target.value})}/></div>
-              <button className="btn btn-primary">Create Doctor</button>
+              </fieldset>
+              <div className="card-title" style={{marginTop:8}}>Working hours</div>
+              <div className="card-subtitle">Set when this doctor can be booked. You can change this later under Working Hours.</div>
+              <WorkingHoursEditor days={schedule} dayErrors={scheduleCheck.dayErrors} warnings={scheduleCheck.warnings} disabled={creating} onDayChange={onScheduleChange}/>
+              {createdDoc&&<div className="alert alert-error" style={{marginTop:12}} role="status">{createdDoc.name} already exists. Saving again only retries the working hours.</div>}
+              <div className="flex gap-sm" style={{marginTop:14}}>
+                <button className="btn btn-primary" disabled={creating||!scheduleCheck.valid}>{creating?"Saving…":createdDoc?"Retry saving working hours":"Create Doctor"}</button>
+                {createdDoc&&<button type="button" className="btn btn-outline" onClick={()=>{setHoursDoctorId(createdDoc.id);resetCreateForm();setMsg("");setView("hours");}}>Set up in Working Hours</button>}
+              </div>
             </form>
           </div>)}
+
+          {view==="hours"&&(<WorkingHoursManager key={hoursDoctorId} doctors={doctors} initialDoctorId={hoursDoctorId||undefined} onSaved={loadDoctors}/>)}
 
           {view==="leave"&&(<div className="card" style={{maxWidth:560}}>
             <div className="card-title">Doctor Leave</div>
