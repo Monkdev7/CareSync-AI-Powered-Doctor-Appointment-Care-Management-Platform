@@ -188,6 +188,7 @@ model Appointment {
   visitNote         VisitNote?
   calendarEvents    CalendarEvent[]
   reschedules       AppointmentReschedule[]
+  reminders         AppointmentReminder[]
 
   // NOTE: No @@unique here. Double-booking prevention uses a PostgreSQL
   // partial unique index created via custom migration.
@@ -354,6 +355,23 @@ model AppointmentReschedule {
 
   appointment Appointment @relation(fields: [appointmentId], references: [id])
 
+  @@index([appointmentId])
+}
+
+/// Tracks which patient appointment reminders have been generated, per slot.
+/// The unique key makes generation idempotent; a rescheduled slot gets its own row.
+model AppointmentReminder {
+  id             String   @id @default(uuid())
+  appointmentId  String
+  userId         String   // the patient who receives the reminder
+  slotDate       DateTime @db.Date
+  slotStartTime  String   // "09:00" HH:mm of the slot this reminder is for
+  notificationId String?  // Links to the Notification that was created
+  createdAt      DateTime @default(now())
+
+  appointment Appointment @relation(fields: [appointmentId], references: [id])
+
+  @@unique([appointmentId, userId, slotDate, slotStartTime])
   @@index([appointmentId])
 }
 

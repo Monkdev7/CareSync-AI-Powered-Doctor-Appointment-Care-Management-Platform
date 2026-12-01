@@ -187,6 +187,26 @@ export function medicationReminderEmail(): EmailContent {
   };
 }
 
+/**
+ * Appointment reminder. Sent to the PATIENT only. Appointment logistics only:
+ * no symptoms, diagnosis, prescriptions or other clinical details.
+ */
+export function appointmentReminderEmail(ctx: AppointmentEmailContext, options?: TemplateOptions): EmailContent {
+  return {
+    subject: `Appointment reminder: ${subjectWhen(ctx.slot)}`,
+    body: [
+      greeting("PATIENT", ctx),
+      "",
+      `This is a reminder of your upcoming appointment with ${formatDoctorName(ctx.doctor)}.`,
+      "",
+      ...slotLines(ctx.slot, options),
+      `Doctor: ${formatDoctorName(ctx.doctor)}`,
+      `Reference: ${ctx.appointmentId}`,
+      ...footer(options, "View your appointments in CareSync"),
+    ].join("\n"),
+  };
+}
+
 /** Booking confirmation, for the patient or the doctor. */
 export function bookingConfirmationEmail(
   recipient: Recipient,

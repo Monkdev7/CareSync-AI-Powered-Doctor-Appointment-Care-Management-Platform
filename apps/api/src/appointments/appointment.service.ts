@@ -1,5 +1,6 @@
 import { prisma } from "../db.js";
 import { getAvailableSlots, getGeneratedSlots } from "../availability/availability.service.js";
+import { removeUnsentAppointmentReminders } from "../notifications/appointment-reminder.shared.js";
 import {
   bookingConfirmationEmail,
   cancellationEmail,
@@ -331,6 +332,10 @@ export async function cancelAppointment(
       ],
     });
 
+    // Unsent appointment reminders must not go out for a cancelled appointment
+    // (already-SENT reminders stay as history)
+    await removeUnsentAppointmentReminders(tx, appointmentId);
+
     // Queue calendar deletion (leave any already-DELETED events untouched)
     await tx.calendarEvent.updateMany({
       where: {
@@ -536,6 +541,11 @@ export async function rescheduleAppointment(
         },
       ],
     });
+
+    // An unsent reminder for the old slot must not go out (already-SENT reminders
+    // stay as history). The new slot gets its own reminder from the job, only if
+    // the 24-hour rule is met.
+    await removeUnsentAppointmentReminders(tx, appointmentId);
 
     // Remote event exists: queue an update. Not yet created: stay PENDING (the
     // creation worker reads the appointment's current slot); touch the row so

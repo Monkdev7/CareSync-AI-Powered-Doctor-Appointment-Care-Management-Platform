@@ -1,6 +1,11 @@
 import type { Prisma } from "@prisma/client";
 import { prisma } from "../db.js";
 import { getEmailSender } from "./email.sender.js";
+import {
+  APPOINTMENT_REMINDER_REFERENCE_TYPE,
+  isQueuedAppointmentReminderValid,
+  discardStaleAppointmentReminder,
+} from "./appointment-reminder.shared.js";
 
 /**
  * Optional extra filter for the notification worker. The background job never
@@ -26,6 +31,8 @@ export async function processPendingNotifications(scope?: NotificationScope): Pr
   processed: number;
   sent: number;
   failed: number;
+  /** Stale appointment reminders discarded instead of delivered. */
+  suppressed: number;
 }> {
   const now = new Date();
 
@@ -58,9 +65,22 @@ export async function processPendingNotifications(scope?: NotificationScope): Pr
   const sender = getEmailSender();
   let sent = 0;
   let failed = 0;
+  let suppressed = 0;
 
   for (const notification of eligible) {
     try {
+      // A queued appointment reminder is only delivered while its appointment is
+      // still CONFIRMED in the slot it was generated for (tracking-row check).
+      if (
+        notification.type === "APPOINTMENT_REMINDER" &&
+        notification.referenceType === APPOINTMENT_REMINDER_REFERENCE_TYPE &&
+        !(await isQueuedAppointmentReminderValid(notification.referenceId))
+      ) {
+        await discardStaleAppointmentReminder(notification.id, notification.referenceId);
+        suppressed++;
+        continue;
+      }
+
       await sender.send({
         to: notification.user.email,
         subject: notification.subject,
@@ -92,5 +112,5 @@ export async function processPendingNotifications(scope?: NotificationScope): Pr
     }
   }
 
-  return { processed: eligible.length, sent, failed };
+  return { processed: eligible.length, sent, failed, suppressed };
 }
