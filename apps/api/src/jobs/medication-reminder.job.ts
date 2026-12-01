@@ -2,15 +2,11 @@ import type { Prisma } from "@prisma/client";
 import { prisma } from "../db.js";
 import { clinicWallTimeToUtc, getClinicDate } from "../scheduling/clinic-time.js";
 import { resolveClinicTimeZone, medicationReminderEmail } from "../notifications/notification.templates.js";
+import { FREQUENCY_TIMES, scheduleTimesFor } from "../medications/frequency-times.js";
 
-/** Clinic wall-clock reminder times per frequency. */
-export const FREQUENCY_TIMES: Record<string, string[]> = {
-  ONCE_DAILY: ["08:00"],
-  TWICE_DAILY: ["08:00", "20:00"],
-  THREE_TIMES_DAILY: ["08:00", "14:00", "20:00"],
-  EVERY_8_HOURS: ["06:00", "14:00", "22:00"],
-  EVERY_12_HOURS: ["08:00", "20:00"],
-};
+// The frequency -> clinic wall-clock times mapping lives in one shared module (also used by the
+// patient medication API). It is re-exported here so existing imports keep working.
+export { FREQUENCY_TIMES };
 
 /** A reminder is only generated when it is due, and at most this late. */
 export const MEDICATION_REMINDER_GRACE_MS = 60 * 60_000;
@@ -64,7 +60,7 @@ export async function generateDueMedicationReminders(options: MedicationReminder
 
   let created = 0;
   for (const med of medications) {
-    const times = FREQUENCY_TIMES[med.frequency] ?? ["08:00"];
+    const times = scheduleTimesFor(med.frequency);
     const patientId = med.prescription.visitNote.appointment.patientId;
 
     for (const time of times) {

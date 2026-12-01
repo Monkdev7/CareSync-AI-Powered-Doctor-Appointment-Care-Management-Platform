@@ -3,6 +3,7 @@ import { useAuth } from "../../context/AuthContext";
 import { api } from "../../api";
 import CalendarConnection from "../../components/CalendarConnection";
 import AppointmentActions from "../../components/AppointmentActions";
+import MedicationsList from "../../components/MedicationsList";
 import { LayoutDashboard, Search, Calendar, Pill, Bell, User, LogOut, Clock, ClipboardList, ArrowLeft, Stethoscope, Activity } from "lucide-react";
 
 export default function PatientDashboard() {
@@ -181,7 +182,7 @@ export default function PatientDashboard() {
           {view==="medications"&&(<>
             <p style={{fontSize:14,fontWeight:600,marginBottom:4}}>Medications</p>
             <p className="text-muted mb-lg" style={{fontSize:12}}>Your prescriptions and medication schedule.</p>
-            <div className="card"><div className="empty"><Pill size={24}/><h3>No active medications</h3><p>Medications will appear here after your doctor prescribes them.</p></div></div>
+            <MedicationsList />
           </>)}
 
           {/* NOTIFICATIONS */}
