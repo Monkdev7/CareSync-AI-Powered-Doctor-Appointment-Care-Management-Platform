@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { googleShape, validateGoogleConfig } from "./google-config.js";
 
 /**
  * SMTP-related variables, shared by the full environment schema and by the
@@ -106,11 +107,8 @@ const envSchema = z.object({
   LLM_TIMEOUT_MS: z.coerce.number().default(30000),
   LLM_MAX_RETRIES: z.coerce.number().default(2),
 
-  // Google Calendar (optional until Milestone 10)
-  GOOGLE_CLIENT_ID: z.string().optional(),
-  GOOGLE_CLIENT_SECRET: z.string().optional(),
-  GOOGLE_REDIRECT_URI: z.string().optional(),
-  CALENDAR_TOKEN_ENCRYPTION_KEY: z.string().optional(),
+  // Google Calendar: optional, but all four are required once any is set (see google-config.ts)
+  ...googleShape,
 
   // Booking
   SLOT_HOLD_DURATION_MINUTES: z.coerce.number().default(5),
@@ -122,7 +120,7 @@ const envSchema = z.object({
   CLINIC_TIME_ZONE: z.string().optional(),
   NOTIFICATION_MAX_RETRIES: z.coerce.number().default(3),
   APPOINTMENT_REMINDER_HOURS_BEFORE: z.coerce.number().default(24),
-}).superRefine(validateSmtpAuth);
+}).superRefine(validateSmtpAuth).superRefine(validateGoogleConfig);
 
 export type Env = z.infer<typeof envSchema>;
 

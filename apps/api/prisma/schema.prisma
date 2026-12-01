@@ -90,6 +90,7 @@ model User {
   symptomSubmissions  SymptomSubmission[]
   notifications       Notification[]
   calendarConnection  CalendarConnection?
+  calendarOAuthStates CalendarOAuthState[]
 
   @@index([email])
   @@index([role])
@@ -323,6 +324,23 @@ model Notification {
   @@index([userId, readAt])
   @@index([userId, createdAt])
   @@index([referenceId, referenceType])
+}
+
+/// One-time OAuth state for the Google Calendar connect flow. Only a SHA-256 hash
+/// of the state value is stored; the PKCE verifier is stored encrypted.
+model CalendarOAuthState {
+  id                   String    @id @default(uuid())
+  stateHash            String    @unique
+  userId               String
+  encryptedCodeVerifier String
+  expiresAt            DateTime
+  consumedAt           DateTime?
+  createdAt            DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id])
+
+  @@index([userId])
+  @@index([expiresAt])
 }
 
 model CalendarConnection {
