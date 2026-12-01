@@ -10,8 +10,8 @@ services:
     runtime: node
     plan: free
     autoDeployTrigger: off
-    buildCommand: pnpm install --frozen-lockfile && pnpm --filter @healthcare/api exec prisma generate && pnpm --filter @healthcare/api exec prisma migrate deploy && pnpm --filter @healthcare/api db:seed
-    startCommand: pnpm --filter @healthcare/api dev
+    buildCommand: pnpm install --frozen-lockfile --prod=false && pnpm --filter @healthcare/api exec prisma generate && pnpm --filter @healthcare/api build && pnpm --filter @healthcare/api exec prisma migrate deploy
+    startCommand: pnpm --filter @healthcare/api start
     envVars:
       - key: NODE_ENV
         value: production

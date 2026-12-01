@@ -1,6 +1,14 @@
 import { PrismaClient, Role, DayOfWeek } from "@prisma/client";
 import bcrypt from "bcrypt";
 
+// Safety guard: this script creates demo accounts with known passwords and resets
+// their password hashes. It must never run against a production database. The check
+// runs before the database client is created, so nothing is read or written.
+if (process.env.NODE_ENV === "production") {
+  console.error("Refusing to seed: NODE_ENV=production. The demo seed is for local development only.");
+  process.exit(1);
+}
+
 const prisma = new PrismaClient();
 
 async function hash(password: string): Promise<string> {

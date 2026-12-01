@@ -85,6 +85,34 @@ Uses Nodemailer SMTP. Configure: `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PA
 
 See `.env.example` for all variables with descriptions.
 
+## First administrator
+
+Production never runs the demo seed (it refuses when `NODE_ENV=production`), so a new database has no users. Create the first administrator once, by hand, with the bootstrap command. It is never run by the build, migrations, startup or the seed, and there is no HTTP endpoint for it.
+
+The command creates exactly one `ADMIN` user. It refuses (exit code 1, nothing changed) if any administrator already exists or if the email already belongs to any user: existing accounts are never overwritten, reset or promoted. Email and password follow the same rules as registration (password: 8-128 characters with an uppercase letter, a lowercase letter and a digit). It never prints the password, a hash or the email.
+
+Required variables (set them only for this one command; do not put them in `render.yaml`, `.env.example` or source control):
+
+| Variable | Purpose |
+|---|---|
+| `BOOTSTRAP_ADMIN_EMAIL` | Login email |
+| `BOOTSTRAP_ADMIN_PASSWORD` | Initial password (choose a strong, unique one) |
+| `BOOTSTRAP_ADMIN_FIRST_NAME` | First name (required by the user record) |
+| `BOOTSTRAP_ADMIN_LAST_NAME` | Last name (required by the user record) |
+
+Run it against the target database, after migrations have been applied and the API has been built. In a Render shell for the API service (where `DATABASE_URL` is already set, and the build has produced `apps/api/dist`):
+
+```bash
+BOOTSTRAP_ADMIN_EMAIL='admin@your-domain.example' \
+BOOTSTRAP_ADMIN_FIRST_NAME='Ada' \
+BOOTSTRAP_ADMIN_LAST_NAME='Admin' \
+pnpm --filter @healthcare/api bootstrap:admin
+```
+
+Render's Shell tab is not available on every plan. If it is not, run the same command from a local checkout after `pnpm --filter @healthcare/api build`, with `DATABASE_URL` set to the database's external connection string for that single command (treat it as a secret and do not save it to a file).
+
+Enter the password without leaving it in shell history: run `read -rs BOOTSTRAP_ADMIN_PASSWORD && export BOOTSTRAP_ADMIN_PASSWORD` first, then the command above, then `unset BOOTSTRAP_ADMIN_PASSWORD`. The command runs the compiled file (`node dist/src/scripts/bootstrap-admin.js`), so `tsx` is not needed. After "Administrator account created", sign in, change the password if it was shared, and make sure no `BOOTSTRAP_ADMIN_*` variable remains in any saved environment.
+
 ## Running Tests
 
 ```bash
