@@ -30,7 +30,9 @@
     "test:notification-api": "tsx tests/notification-api.test.ts",
     "test:email-delivery": "tsx tests/email-delivery.test.ts",
     "test:notification-templates": "tsx tests/notification-templates.test.ts",
-    "test": "tsx tests/db-constraints.test.ts && tsx tests/auth.test.ts && tsx tests/doctors.test.ts && tsx tests/appointments.test.ts && tsx tests/llm.test.ts && tsx tests/visits.test.ts && tsx tests/leaves.test.ts && tsx tests/notifications.test.ts && tsx tests/calendar.test.ts && tsx tests/integration.test.ts && tsx tests/appointment-cancel.test.ts && tsx tests/appointment-reschedule.test.ts && tsx tests/notification-api.test.ts && tsx tests/email-delivery.test.ts && tsx tests/notification-templates.test.ts"
+    "test:clinic-time": "tsx tests/clinic-time.test.ts",
+    "test:medication-reminders": "tsx tests/medication-reminders.test.ts",
+    "test": "tsx tests/db-constraints.test.ts && tsx tests/auth.test.ts && tsx tests/doctors.test.ts && tsx tests/appointments.test.ts && tsx tests/llm.test.ts && tsx tests/visits.test.ts && tsx tests/leaves.test.ts && tsx tests/notifications.test.ts && tsx tests/calendar.test.ts && tsx tests/integration.test.ts && tsx tests/appointment-cancel.test.ts && tsx tests/appointment-reschedule.test.ts && tsx tests/notification-api.test.ts && tsx tests/email-delivery.test.ts && tsx tests/notification-templates.test.ts && tsx tests/clinic-time.test.ts && tsx tests/medication-reminders.test.ts"
   },
   "prisma": {
     "seed": "tsx prisma/seed.ts"

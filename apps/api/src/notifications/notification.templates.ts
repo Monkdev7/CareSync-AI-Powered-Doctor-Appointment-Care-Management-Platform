@@ -175,6 +175,18 @@ function subjectWhen(slot: Slot): string {
 
 // ─── Templates ───────────────────────────────────────────────────────────────
 
+/**
+ * Medication reminder. Deliberately neutral: it never includes the medication
+ * name, dosage, instructions or any other clinical detail, because ordinary
+ * email is not a secure channel for health information.
+ */
+export function medicationReminderEmail(): EmailContent {
+  return {
+    subject: "CareSync — Medication Reminder",
+    body: "You have a medication reminder due now. Please sign in to CareSync to view your medication schedule.",
+  };
+}
+
 /** Booking confirmation, for the patient or the doctor. */
 export function bookingConfirmationEmail(
   recipient: Recipient,
