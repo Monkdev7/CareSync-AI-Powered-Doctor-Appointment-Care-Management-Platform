@@ -89,9 +89,21 @@ async function runTests() {
   const r5 = await processPendingCalendarEvents(SCOPE);
   assert(r5.failed === 1, "5. Provider failure handled");
   const ev5 = await prisma.calendarEvent.findFirst({ where: { appointmentId: appt2.id } });
-  assert(ev5!.syncStatus === "FAILED", "5b. syncStatus is FAILED");
-  assert(ev5!.errorMessage === "API unavailable", "5c. errorMessage stored");
+  assert(ev5!.syncStatus === "PENDING", "5b. syncStatus stays PENDING (a retry is scheduled, not an immediate FAILED)");
+  assert(ev5!.errorMessage === "[create] unexpected error", "5c. A sanitized errorMessage is stored (never the raw provider message)");
   assert(ev5!.retryCount === 1, "5d. retryCount incremented");
+  const r5b = await processPendingCalendarEvents(SCOPE);
+  assert(r5b.processed === 0, "5e. The retry waits for its 2-minute backoff");
+  const failedAt = ev5!.lastSyncAt!.getTime();
+  let attempts = 1;
+  let when = failedAt;
+  for (let i = 0; i < 12; i++) {
+    when += 61 * 60_000; // always past any backoff (maximum 60 minutes)
+    const r = await processPendingCalendarEvents(SCOPE, { now: new Date(when) });
+    attempts += r.failed;
+  }
+  const ev5f = await prisma.calendarEvent.findFirst({ where: { appointmentId: appt2.id } });
+  assert(attempts === 8 && ev5f!.syncStatus === "FAILED" && ev5f!.retryCount === 8, "5f. After 8 failed attempts the event is FAILED and is not retried again");
 
   // 6. Booking is independent of calendar (appointment still CONFIRMED despite calendar failure)
   const apptCheck = await prisma.appointment.findUnique({ where: { id: appt2.id } });

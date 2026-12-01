@@ -13,7 +13,7 @@ import { doctorRoutes } from "../src/doctors/doctor.routes.js";
 import { appointmentRoutes } from "../src/appointments/appointment.routes.js";
 import { leaveRoutes } from "../src/leaves/leave.routes.js";
 import { hashPassword } from "../src/auth/password.js";
-import { processPendingCalendarEvents } from "../src/calendar/calendar.sync.js";
+import { processPendingCalendarEvents, processPendingCalendarDeletions } from "../src/calendar/calendar.sync.js";
 import { setCalendarProvider, type CalendarProvider, type CalendarEventData } from "../src/calendar/calendar.provider.js";
 import { setEmailSender, type EmailSender } from "../src/notifications/email.sender.js";
 import { resetLLMProvider } from "../src/llm/llm.service.js";
@@ -170,10 +170,10 @@ async function runTests() {
   const appt = await prisma.appointment.findUnique({ where: { id: appointmentId } });
   assert(appt!.status === "CANCELLED", "6. Appointment is CANCELLED");
 
-  // 7. Verify calendar events are marked FAILED (indicating deletion needed)
+  // 7. Verify remote deletion is queued for both events (they have Google ids)
   const cancelledCalEvents = await prisma.calendarEvent.findMany({ where: { appointmentId } });
-  assert(cancelledCalEvents.every((e) => e.syncStatus === "FAILED"), "7. Both CalendarEvents marked FAILED after cancellation");
-  assert(cancelledCalEvents.every((e) => e.errorMessage?.includes("doctor leave")), "7b. Error message indicates leave cancellation");
+  assert(cancelledCalEvents.every((e) => e.syncStatus === "PENDING_DELETE"), "7. Both CalendarEvents are queued as PENDING_DELETE after the leave cancellation");
+  assert(cancelledCalEvents.every((e) => e.retryCount === 0 && e.errorMessage === null), "7b. The deletion starts with a clean retry state");
 
   // 8. Verify BOTH patient and doctor events were handled
   const patCancelled = cancelledCalEvents.find((e) => e.userId === patientId);
@@ -181,18 +181,18 @@ async function runTests() {
   assert(patCancelled !== undefined, "8. Patient calendar event handled on cancellation");
   assert(docCancelled !== undefined, "8b. Doctor calendar event handled on cancellation");
 
-  // 9. Verify deleteEvent is exercisable (the google event IDs are stored)
-  // In a real deployment, a cleanup job would call deleteEvent for FAILED events that have googleEventIds
+  // 9. The Google event ids are retained so the worker can delete the remote events
   assert(patCancelled!.googleEventId !== null, "9. Patient event retains googleEventId for deletion");
   assert(docCancelled!.googleEventId !== null, "9b. Doctor event retains googleEventId for deletion");
 
-  // 10. Exercise deleteEvent path directly to verify it works
+  // 10. The deletion worker removes both remote events and closes the rows
   deletedEvents.length = 0;
-  await trackingProvider.deleteEvent(patCancelled!.googleEventId!);
-  await trackingProvider.deleteEvent(docCancelled!.googleEventId!);
-  assert(deletedEvents.length === 2, "10. CalendarProvider.deleteEvent() exercised for both events");
+  const delResult = await processPendingCalendarDeletions(SCOPE);
+  assert(delResult.deleted === 2 && deletedEvents.length === 2, "10. The deletion worker called deleteEvent for both events");
   assert(deletedEvents.includes(patCancelled!.googleEventId!), "10b. Patient event ID passed to deleteEvent");
   assert(deletedEvents.includes(docCancelled!.googleEventId!), "10c. Doctor event ID passed to deleteEvent");
+  const closed = await prisma.calendarEvent.findMany({ where: { appointmentId } });
+  assert(closed.every((e) => e.syncStatus === "DELETED" && e.googleEventId === null), "10d. Both rows end DELETED with the remote id cleared");
 }
 
 async function run() {

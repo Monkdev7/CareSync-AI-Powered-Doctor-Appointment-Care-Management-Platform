@@ -1,6 +1,15 @@
 import type { Prisma } from "@prisma/client";
 import { prisma } from "../db.js";
-import { getCalendarProvider } from "./calendar.provider.js";
+import { deterministicGoogleEventId, type CalendarEventData, type CalendarProvider } from "./calendar.provider.js";
+import { createDefaultProviderResolver, type ProviderResolution, type ProviderResolver } from "./calendar-provider.factory.js";
+import { CalendarConnectionError } from "./calendar-connection.service.js";
+import {
+  describeCalendarError,
+  isCalendarOperationDue,
+  isRetryExhausted,
+  retryPrefilter,
+  type CalendarOperation,
+} from "./calendar.retry.js";
 
 /**
  * Optional extra filter for the sync workers. The background job never passes
@@ -9,71 +18,143 @@ import { getCalendarProvider } from "./calendar.provider.js";
  */
 export type CalendarScope = Prisma.CalendarEventWhereInput;
 
+export interface CalendarSyncOptions {
+  /** Provider resolution per user. Defaults to the production resolver (see calendar-provider.factory.ts). */
+  resolver?: ProviderResolver;
+  /** Current instant (inject a fixed clock in tests). */
+  now?: Date;
+}
+
+const BATCH_SIZE = 50;
+
+interface AppointmentTimes {
+  slotDate: Date;
+  slotStartTime: string;
+  slotEndTime: string;
+  doctorProfile: { user: { lastName: string } };
+}
+
 /**
- * Process pending CalendarEvent records.
- * Creates Google Calendar events and updates sync status.
- * Idempotent: SYNCED events are never reprocessed.
+ * The generic remote event: no patient names and no clinical information.
+ * Times are the clinic's local wall-clock times; the provider attaches the clinic
+ * time zone, so nothing is converted or labelled as UTC here.
+ */
+function eventDataFor(calendarEventId: string, a: AppointmentTimes): CalendarEventData {
+  const dateStr = a.slotDate.toISOString().split("T")[0];
+  return {
+    eventId: deterministicGoogleEventId(calendarEventId),
+    summary: `Medical Appointment - Dr. ${a.doctorProfile.user.lastName}`,
+    startDateTime: `${dateStr}T${a.slotStartTime}:00`,
+    endDateTime: `${dateStr}T${a.slotEndTime}:00`,
+    description: "Healthcare appointment",
+  };
+}
+
+const APPOINTMENT_SELECT = {
+  slotDate: true,
+  slotStartTime: true,
+  slotEndTime: true,
+  doctorProfile: { select: { user: { select: { lastName: true } } } },
+} as const;
+
+/** Resolve each user's provider once per pass (one pass can serve many Google accounts). */
+function resolutionCache(resolver: ProviderResolver) {
+  const cache = new Map<string, Promise<ProviderResolution>>();
+  return (userId: string): Promise<ProviderResolution> => {
+    let r = cache.get(userId);
+    if (!r) { r = resolver.resolve(userId); cache.set(userId, r); }
+    return r;
+  };
+}
+
+/**
+ * Record a failed attempt. The row stays in its operation state (create stays
+ * PENDING, update PENDING_UPDATE, delete PENDING_DELETE) until the 8th failure,
+ * which makes it FAILED. A row that changed meanwhile is left alone.
+ */
+async function recordFailure(
+  op: CalendarOperation,
+  from: "PENDING" | "PENDING_UPDATE" | "PENDING_DELETE",
+  event: { id: string; retryCount: number; updatedAt: Date },
+  error: unknown,
+  now: Date,
+  guardUpdatedAt: boolean
+): Promise<void> {
+  const failures = event.retryCount + 1;
+  await prisma.calendarEvent.updateMany({
+    where: { id: event.id, syncStatus: from, ...(guardUpdatedAt ? { updatedAt: event.updatedAt } : {}) },
+    data: {
+      retryCount: failures,
+      lastSyncAt: now,
+      errorMessage: describeCalendarError(op, error),
+      ...(isRetryExhausted(failures) ? { syncStatus: "FAILED" as const } : {}),
+    },
+  });
+}
+
+/**
+ * Process pending CalendarEvent records (creation).
+ * Creates the remote event in the event's OWN user's Google calendar and updates
+ * the sync status. Idempotent: SYNCED events are never reprocessed, and the
+ * deterministic remote id makes a repeated create harmless.
  *
  * Only events whose appointment is still CONFIRMED are created. If an
  * appointment is cancelled while an event is being created, the status
  * transition below fails (the row is no longer PENDING) and the freshly
  * created remote event is deleted instead of being left active.
+ *
+ * Users without a usable connection are skipped: their events stay PENDING and
+ * no attempt is consumed. Failures are retried with backoff, up to 8 attempts.
  */
-export async function processPendingCalendarEvents(scope?: CalendarScope): Promise<{
+export async function processPendingCalendarEvents(scope?: CalendarScope, options: CalendarSyncOptions = {}): Promise<{
   processed: number;
   synced: number;
   failed: number;
+  skipped: number;
 }> {
+  const resolver = options.resolver ?? createDefaultProviderResolver();
+  const now = options.now ?? new Date();
+  const serviceable = await resolver.serviceableUserIds();
+
   const pending = await prisma.calendarEvent.findMany({
     where: {
       syncStatus: "PENDING",
       appointment: { status: "CONFIRMED" },
+      OR: retryPrefilter(now),
+      ...(serviceable ? { userId: { in: serviceable } } : {}),
       ...(scope ? { AND: [scope] } : {}),
     },
-    include: {
-      appointment: {
-        select: {
-          slotDate: true,
-          slotStartTime: true,
-          slotEndTime: true,
-          doctorProfile: {
-            select: { user: { select: { firstName: true, lastName: true } } },
-          },
-        },
-      },
-    },
-    take: 50,
+    include: { appointment: { select: APPOINTMENT_SELECT } },
+    orderBy: { updatedAt: "asc" },
+    take: BATCH_SIZE,
   });
 
-  if (pending.length === 0) return { processed: 0, synced: 0, failed: 0 };
+  const due = pending.filter((e) => isCalendarOperationDue(e, now));
+  if (due.length === 0) return { processed: 0, synced: 0, failed: 0, skipped: 0 };
 
-  const provider = getCalendarProvider();
-  const now = new Date();
+  const resolveFor = resolutionCache(resolver);
   let synced = 0;
   let failed = 0;
+  let skipped = 0;
 
-  for (const event of pending) {
+  for (const event of due) {
+    const resolution = await resolveFor(event.userId);
+    if (resolution.kind === "skip") { skipped++; continue; }
+    if (resolution.kind === "error") {
+      await recordFailure("create", "PENDING", event, resolution.error, now, true);
+      failed++;
+      continue;
+    }
+    const provider: CalendarProvider = resolution.provider;
+
     try {
-      const dateStr = event.appointment.slotDate.toISOString().split("T")[0];
-      const doctorName = `Dr. ${event.appointment.doctorProfile.user.lastName}`;
-
-      const googleEventId = await provider.createEvent({
-        summary: `Medical Appointment - ${doctorName}`,
-        startDateTime: `${dateStr}T${event.appointment.slotStartTime}:00`,
-        endDateTime: `${dateStr}T${event.appointment.slotEndTime}:00`,
-        description: "Healthcare appointment",
-      });
+      const googleEventId = await provider.createEvent(eventDataFor(event.id, event.appointment));
 
       // Conditional transition: only if the row is still PENDING
       // (updatedAt guard: a reschedule touches the row, so stale data is never marked SYNCED)
       const updated = await prisma.calendarEvent.updateMany({
         where: { id: event.id, syncStatus: "PENDING", updatedAt: event.updatedAt },
-        data: {
-          googleEventId,
-          syncStatus: "SYNCED",
-          lastSyncAt: now,
-          errorMessage: null,
-        },
+        data: { googleEventId, syncStatus: "SYNCED", lastSyncAt: now, errorMessage: null, retryCount: 0 },
       });
 
       if (updated.count === 1) {
@@ -102,7 +183,7 @@ export async function processPendingCalendarEvents(scope?: CalendarScope): Promi
           where: { id: event.id },
           data: { googleEventId: null, syncStatus: "DELETED", lastSyncAt: now, errorMessage: null },
         });
-      } catch (deleteError: any) {
+      } catch (deleteError) {
         // Keep the remote id so the deletion pass can retry
         await prisma.calendarEvent.update({
           where: { id: event.id },
@@ -110,161 +191,172 @@ export async function processPendingCalendarEvents(scope?: CalendarScope): Promi
             googleEventId,
             syncStatus: "PENDING_DELETE",
             lastSyncAt: now,
-            errorMessage: deleteError.message || "Calendar delete failed",
-            retryCount: { increment: 1 },
+            errorMessage: describeCalendarError("delete", deleteError),
+            retryCount: 1,
           },
         });
       }
-    } catch (error: any) {
-      // Conditional: never overwrite a PENDING_DELETE / DELETED state
-      await prisma.calendarEvent.updateMany({
-        where: { id: event.id, syncStatus: "PENDING" },
-        data: {
-          syncStatus: "FAILED",
-          errorMessage: error.message || "Calendar sync failed",
-          retryCount: event.retryCount + 1,
-          lastSyncAt: now,
-        },
-      });
+    } catch (error) {
+      // The user's credentials became unusable mid-pass: pending, no attempt consumed
+      if (error instanceof CalendarConnectionError) { skipped++; continue; }
+      await recordFailure("create", "PENDING", event, error, now, true);
       failed++;
     }
   }
 
-  return { processed: pending.length, synced, failed };
+  return { processed: due.length - skipped, synced, failed, skipped };
 }
 
 /**
  * Process CalendarEvent records queued for update (PENDING_UPDATE), created by
  * appointment rescheduling. Pushes the appointment's current date/time to the
- * existing remote event.
+ * existing remote event in the event's own user's calendar.
  * - Success: SYNCED, only if the row was not changed meanwhile (updatedAt guard),
- *   so a newer reschedule or a cancellation is never overwritten.
- * - Failure: stays PENDING_UPDATE with errorMessage/retryCount; retried with
- *   exponential backoff (2^retryCount minutes, capped at 60).
+ *   so a newer reschedule or a cancellation is never overwritten. If the remote
+ *   event had vanished and was recreated, its new id is stored.
+ * - Failure: stays PENDING_UPDATE with a sanitized error and retryCount, retried
+ *   with exponential backoff (2 minutes doubling, capped at 60); the 8th failed
+ *   attempt makes the event FAILED.
+ * - Users without a usable connection are skipped without consuming attempts.
  */
-export async function processPendingCalendarUpdates(scope?: CalendarScope): Promise<{
+export async function processPendingCalendarUpdates(scope?: CalendarScope, options: CalendarSyncOptions = {}): Promise<{
   processed: number;
   updated: number;
   failed: number;
+  skipped: number;
 }> {
+  const resolver = options.resolver ?? createDefaultProviderResolver();
+  const now = options.now ?? new Date();
+  const serviceable = await resolver.serviceableUserIds();
+
   const queued = await prisma.calendarEvent.findMany({
     where: {
       syncStatus: "PENDING_UPDATE",
       googleEventId: { not: null },
       appointment: { status: "CONFIRMED" },
+      OR: retryPrefilter(now),
+      ...(serviceable ? { userId: { in: serviceable } } : {}),
       ...(scope ? { AND: [scope] } : {}),
     },
-    include: {
-      appointment: {
-        select: {
-          slotDate: true,
-          slotStartTime: true,
-          slotEndTime: true,
-          doctorProfile: { select: { user: { select: { lastName: true } } } },
-        },
-      },
-    },
+    include: { appointment: { select: APPOINTMENT_SELECT } },
     orderBy: { updatedAt: "asc" },
-    take: 50,
+    take: BATCH_SIZE,
   });
 
-  const now = new Date();
-  const eligible = queued.filter((e) => {
-    if (!e.lastSyncAt || e.retryCount === 0) return true;
-    const backoffMs = Math.min(Math.pow(2, e.retryCount), 60) * 60_000;
-    return now.getTime() >= e.lastSyncAt.getTime() + backoffMs;
-  });
+  const due = queued.filter((e) => isCalendarOperationDue(e, now));
+  if (due.length === 0) return { processed: 0, updated: 0, failed: 0, skipped: 0 };
 
-  if (eligible.length === 0) return { processed: 0, updated: 0, failed: 0 };
-
-  const provider = getCalendarProvider();
+  const resolveFor = resolutionCache(resolver);
   let updated = 0;
   let failed = 0;
+  let skipped = 0;
 
-  for (const event of eligible) {
+  for (const event of due) {
+    const resolution = await resolveFor(event.userId);
+    if (resolution.kind === "skip") { skipped++; continue; }
+    if (resolution.kind === "error") {
+      await recordFailure("update", "PENDING_UPDATE", event, resolution.error, now, true);
+      failed++;
+      continue;
+    }
+
     try {
-      const dateStr = event.appointment.slotDate.toISOString().split("T")[0];
-      await provider.updateEvent(event.googleEventId!, {
-        summary: `Medical Appointment - Dr. ${event.appointment.doctorProfile.user.lastName}`,
-        startDateTime: `${dateStr}T${event.appointment.slotStartTime}:00`,
-        endDateTime: `${dateStr}T${event.appointment.slotEndTime}:00`,
-        description: "Healthcare appointment",
-      });
-      await prisma.calendarEvent.updateMany({
-        where: { id: event.id, syncStatus: "PENDING_UPDATE", updatedAt: event.updatedAt },
-        data: { syncStatus: "SYNCED", lastSyncAt: now, errorMessage: null },
-      });
-      updated++;
-    } catch (error: any) {
-      await prisma.calendarEvent.updateMany({
+      const result = await resolution.provider.updateEvent(event.googleEventId!, eventDataFor(event.id, event.appointment));
+      const recreatedId = typeof result === "string" && result !== event.googleEventId ? result : undefined;
+
+      const stored = await prisma.calendarEvent.updateMany({
         where: { id: event.id, syncStatus: "PENDING_UPDATE", updatedAt: event.updatedAt },
         data: {
-          errorMessage: error.message || "Calendar update failed",
-          retryCount: event.retryCount + 1,
+          syncStatus: "SYNCED",
           lastSyncAt: now,
+          errorMessage: null,
+          retryCount: 0,
+          ...(recreatedId ? { googleEventId: recreatedId } : {}),
         },
       });
+
+      // The row changed during the call (newer reschedule or cancellation). If the remote
+      // event was recreated under a new id, make sure the row points at it so a queued
+      // update or deletion acts on the event that really exists.
+      if (stored.count === 0 && recreatedId) {
+        await prisma.calendarEvent.updateMany({
+          where: { id: event.id, googleEventId: event.googleEventId },
+          data: { googleEventId: recreatedId },
+        });
+      }
+      updated++;
+    } catch (error) {
+      if (error instanceof CalendarConnectionError) { skipped++; continue; }
+      await recordFailure("update", "PENDING_UPDATE", event, error, now, true);
       failed++;
     }
   }
 
-  return { processed: eligible.length, updated, failed };
+  return { processed: due.length - skipped, updated, failed, skipped };
 }
 
 /**
- * Process CalendarEvent records queued for deletion (PENDING_DELETE).
- * - Success (including an already-missing remote event, which providers treat
- *   as success): status DELETED, googleEventId cleared.
- * - Failure: stays PENDING_DELETE with errorMessage and retryCount recorded;
- *   retried with exponential backoff (2^retryCount minutes, capped at 60).
+ * Process CalendarEvent records queued for deletion (PENDING_DELETE), created by
+ * cancellation and doctor leave.
+ * - Success (including a remote event that is already gone: HTTP 404 or 410):
+ *   status DELETED, googleEventId cleared.
+ * - A row with no remote id has nothing to delete and is closed without a
+ *   provider call.
+ * - Failure: stays PENDING_DELETE with a sanitized error and retryCount, retried
+ *   with exponential backoff; the 8th failed attempt makes the event FAILED (the
+ *   remote id is kept for manual follow-up).
+ * - Users without a usable connection are skipped without consuming attempts, so
+ *   a queued deletion waits for them to reconnect.
  * Idempotent: DELETED events are never reprocessed.
  */
-export async function processPendingCalendarDeletions(scope?: CalendarScope): Promise<{
+export async function processPendingCalendarDeletions(scope?: CalendarScope, options: CalendarSyncOptions = {}): Promise<{
   processed: number;
   deleted: number;
   failed: number;
+  skipped: number;
 }> {
+  const resolver = options.resolver ?? createDefaultProviderResolver();
+  const now = options.now ?? new Date();
+  const serviceable = await resolver.serviceableUserIds();
+
   const queued = await prisma.calendarEvent.findMany({
-    where: { syncStatus: "PENDING_DELETE", ...(scope ? { AND: [scope] } : {}) },
+    where: {
+      syncStatus: "PENDING_DELETE",
+      OR: retryPrefilter(now),
+      ...(serviceable ? { userId: { in: serviceable } } : {}),
+      ...(scope ? { AND: [scope] } : {}),
+    },
     orderBy: { updatedAt: "asc" },
-    take: 50,
+    take: BATCH_SIZE,
   });
 
-  const now = new Date();
-  const eligible = queued.filter((e) => {
-    if (!e.lastSyncAt || e.retryCount === 0) return true;
-    const backoffMs = Math.min(Math.pow(2, e.retryCount), 60) * 60_000;
-    return now.getTime() >= e.lastSyncAt.getTime() + backoffMs;
-  });
+  const due = queued.filter((e) => isCalendarOperationDue(e, now));
+  if (due.length === 0) return { processed: 0, deleted: 0, failed: 0, skipped: 0 };
 
-  if (eligible.length === 0) return { processed: 0, deleted: 0, failed: 0 };
-
-  const provider = getCalendarProvider();
+  const resolveFor = resolutionCache(resolver);
   let deleted = 0;
   let failed = 0;
+  let skipped = 0;
 
-  for (const event of eligible) {
+  for (const event of due) {
     try {
       if (event.googleEventId) {
-        await provider.deleteEvent(event.googleEventId);
+        const resolution = await resolveFor(event.userId);
+        if (resolution.kind === "skip") { skipped++; continue; }
+        if (resolution.kind === "error") throw resolution.error;
+        await resolution.provider.deleteEvent(event.googleEventId);
       }
       await prisma.calendarEvent.updateMany({
         where: { id: event.id, syncStatus: "PENDING_DELETE" },
-        data: { syncStatus: "DELETED", googleEventId: null, lastSyncAt: now, errorMessage: null },
+        data: { syncStatus: "DELETED", googleEventId: null, lastSyncAt: now, errorMessage: null, retryCount: 0 },
       });
       deleted++;
-    } catch (error: any) {
-      await prisma.calendarEvent.updateMany({
-        where: { id: event.id, syncStatus: "PENDING_DELETE" },
-        data: {
-          errorMessage: error.message || "Calendar delete failed",
-          retryCount: event.retryCount + 1,
-          lastSyncAt: now,
-        },
-      });
+    } catch (error) {
+      if (error instanceof CalendarConnectionError) { skipped++; continue; }
+      await recordFailure("delete", "PENDING_DELETE", event, error, now, false);
       failed++;
     }
   }
 
-  return { processed: eligible.length, deleted, failed };
+  return { processed: due.length - skipped, deleted, failed, skipped };
 }

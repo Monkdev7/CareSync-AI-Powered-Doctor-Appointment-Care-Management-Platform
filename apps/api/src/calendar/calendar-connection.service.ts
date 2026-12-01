@@ -149,15 +149,22 @@ export async function disconnectCalendar(userId: string, deps: ConnectionDeps): 
  * processes) exactly one result is stored and the others adopt it.
  * invalid_grant marks the connection as needing reauthorization.
  */
-export async function refreshConnectionTokens(userId: string, deps: ConnectionDeps): Promise<string> {
+export async function refreshConnectionTokens(
+  userId: string,
+  deps: ConnectionDeps,
+  options: { force?: boolean } = {}
+): Promise<string> {
   const key = keyOf(deps);
 
   for (let attempt = 0; attempt < 3; attempt++) {
     const connection = await prisma.calendarConnection.findUnique({ where: { userId } });
     if (!connection || !connection.isConnected) throw new CalendarConnectionError("not_connected");
 
-    // Another refresh may have finished since the caller looked
-    if (connection.tokenExpiry.getTime() - nowOf(deps) > REFRESH_LEEWAY_MS) {
+    // Another refresh may have finished since the caller looked. A forced refresh
+    // (Google answered 401 although the stored expiry looked valid) skips this
+    // check on the first pass only, then adopts a racing winner's result.
+    const forced = options.force === true && attempt === 0;
+    if (!forced && connection.tokenExpiry.getTime() - nowOf(deps) > REFRESH_LEEWAY_MS) {
       return decryptToken(connection.encryptedAccessToken, key, accessContext(userId));
     }
 

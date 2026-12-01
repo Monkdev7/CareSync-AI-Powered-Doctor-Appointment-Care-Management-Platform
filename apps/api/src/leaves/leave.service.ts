@@ -91,13 +91,26 @@ export async function createLeave(input: CreateLeaveInput, adminUserId: string) 
         },
       });
 
-      // Mark calendar events for cancelled appointments as FAILED (deletion handled by sync job)
-      if (affected.length > 0) {
-        await tx.calendarEvent.updateMany({
-          where: { appointmentId: { in: affected.map((a) => a.id) } },
-          data: { syncStatus: "FAILED", errorMessage: "Appointment cancelled due to doctor leave" },
-        });
-      }
+      // Queue remote calendar cleanup for the cancelled appointments (same states as a
+      // normal cancellation): events with a remote id are deleted by the sync worker,
+      // events that never reached Google are simply closed.
+      const affectedIds = affected.map((a) => a.id);
+      await tx.calendarEvent.updateMany({
+        where: {
+          appointmentId: { in: affectedIds },
+          googleEventId: { not: null },
+          syncStatus: { in: ["PENDING", "SYNCED", "FAILED", "PENDING_UPDATE"] },
+        },
+        data: { syncStatus: "PENDING_DELETE", errorMessage: null, retryCount: 0 },
+      });
+      await tx.calendarEvent.updateMany({
+        where: {
+          appointmentId: { in: affectedIds },
+          googleEventId: null,
+          syncStatus: { in: ["PENDING", "SYNCED", "FAILED", "PENDING_UPDATE"] },
+        },
+        data: { syncStatus: "DELETED", errorMessage: null },
+      });
     }
 
     return leave;
