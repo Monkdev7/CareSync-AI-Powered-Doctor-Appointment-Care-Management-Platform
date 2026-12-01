@@ -11,6 +11,7 @@ import { userRoutes } from "../src/users/user.routes.js";
 import { specialisationRoutes } from "../src/specialisations/specialisation.routes.js";
 import { doctorRoutes } from "../src/doctors/doctor.routes.js";
 import { appointmentRoutes } from "../src/appointments/appointment.routes.js";
+import { createHoldSchema } from "../src/appointments/appointment.schemas.js";
 import { hashPassword } from "../src/auth/password.js";
 import { cleanupExpiredHolds } from "../src/appointments/appointment.service.js";
 
@@ -244,6 +245,30 @@ async function testHoldCreation() {
   const diff = Math.abs(expiry - expected);
   assert(diff < 5000, "9. expiresAt is approximately 5 minutes in the future");
   await prisma.slotHold.deleteMany({ where: { id: hold9.id } });
+
+  // 10. Seeded-style (non-UUID) doctor profile IDs pass schema validation
+  const seededId = "dp000000-0000-0000-0000-000000000002";
+  const slot = { slotDate: monday, slotStartTime: "09:00", slotEndTime: "09:30" };
+  assert(createHoldSchema.safeParse({ doctorProfileId: seededId, ...slot }).success, "10. Seeded-style doctorProfileId passes schema validation");
+
+  // 11. Empty doctorProfileId is rejected by the schema and by the route (400)
+  assert(!createHoldSchema.safeParse({ doctorProfileId: "", ...slot }).success, "11a. Empty doctorProfileId rejected by schema");
+  const res11 = await app.inject({
+    method: "POST", url: "/api/appointments/hold",
+    headers: { authorization: `Bearer ${patientToken}` },
+    payload: { doctorProfileId: "", ...slot },
+  });
+  assert(res11.statusCode === 400, "11b. Empty doctorProfileId rejected with 400");
+
+  // 12. An unknown non-UUID doctor ID passes validation and is rejected by the service (404), creating no hold
+  const holdsBefore = await prisma.slotHold.count({ where: { patientId } });
+  const res12 = await app.inject({
+    method: "POST", url: "/api/appointments/hold",
+    headers: { authorization: `Bearer ${patientToken}` },
+    payload: { doctorProfileId: "dp-no-such-doctor", ...slot },
+  });
+  assert(res12.statusCode === 404, "12a. Unknown non-UUID doctor ID returns 404 (not a validation error)");
+  assert((await prisma.slotHold.count({ where: { patientId } })) === holdsBefore, "12b. Rejected request creates no hold");
 }
 
 // ─── B. Hold Expiration Tests ───────────────────────────────────────────────
