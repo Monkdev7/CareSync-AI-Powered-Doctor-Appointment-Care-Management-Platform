@@ -1,5 +1,6 @@
 import { prisma } from "../db.js";
 import type { CreateLeaveInput } from "./leave.schemas.js";
+import { doctorLeaveCancellationEmail } from "../notifications/notification.templates.js";
 
 function parseDate(s: string): Date {
   const [y, m, d] = s.split("-").map(Number);
@@ -45,7 +46,14 @@ export async function createLeave(input: CreateLeaveInput, adminUserId: string) 
         slotDate: { gte: startDate, lte: endDate },
         status: "CONFIRMED",
       },
+      include: { patient: { select: { firstName: true, lastName: true } } },
     });
+    const doctorNames = affected.length > 0
+      ? await tx.doctorProfile.findUnique({
+          where: { id: input.doctorProfileId },
+          select: { user: { select: { firstName: true, lastName: true } } },
+        })
+      : null;
 
     if (affected.length > 0) {
       // Cancel affected appointments
@@ -56,15 +64,23 @@ export async function createLeave(input: CreateLeaveInput, adminUserId: string) 
 
       // Create notifications for affected patients
       await tx.notification.createMany({
-        data: affected.map((a) => ({
-          userId: a.patientId,
-          type: "DOCTOR_LEAVE" as const,
-          subject: "Appointment Cancelled - Doctor Unavailable",
-          body: `Your appointment on ${a.slotDate.toISOString().split("T")[0]} at ${a.slotStartTime} has been cancelled due to doctor leave.`,
-          status: "PENDING" as const,
-          referenceId: a.id,
-          referenceType: "appointment",
-        })),
+        data: affected.map((a) => {
+          const email = doctorLeaveCancellationEmail({
+            appointmentId: a.id,
+            slot: { date: a.slotDate, startTime: a.slotStartTime, endTime: a.slotEndTime },
+            doctor: doctorNames?.user,
+            patient: a.patient,
+          });
+          return {
+            userId: a.patientId,
+            type: "DOCTOR_LEAVE" as const,
+            subject: email.subject,
+            body: email.body,
+            status: "PENDING" as const,
+            referenceId: a.id,
+            referenceType: "appointment",
+          };
+        }),
       });
 
       // Release any active slot holds for the leave period

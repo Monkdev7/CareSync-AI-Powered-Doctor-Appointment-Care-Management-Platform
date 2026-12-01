@@ -199,6 +199,12 @@ async function runTests() {
   const n1 = await notifs(a1);
   assert(n1.length === 2 && n1.some((x) => x.userId === patientId) && n1.some((x) => x.userId === doctorUserId), "5. Patient and doctor notified");
   assert(n1.every((x) => x.status === "PENDING" && x.body.includes("09:00") && x.body.includes("10:00")), "5b. Notifications queued in outbox with old and new times");
+  const rsPatient = n1.find((x) => x.userId === patientId)!;
+  const rsDoctor = n1.find((x) => x.userId === doctorUserId)!;
+  assert(rsPatient.body.includes("Your appointment with Dr. D One has moved to a new time") && rsDoctor.body.includes("P One has rescheduled their appointment with you"), "5c. Patient and doctor emails name the other party and say the appointment moved");
+  assert(n1.every((x) => x.body.includes("Previous appointment:") && x.body.includes("New appointment:") && x.body.includes("09:00 to 09:30") && x.body.includes("10:00 to 10:30")), "5d. Both emails show the previous and the new slot with start and end times");
+  assert(n1.every((x) => x.body.includes(`Reference: ${a1}`) && x.body.includes("Asia/Kolkata")), "5e. Both emails include the reference and the time zone");
+  assert(n1.every((x) => /^Appointment rescheduled: (Mon|Tue|Wed|Thu|Fri|Sat|Sun) \d{1,2} \w{3} \d{4}, 10:00$/.test(x.subject)), "5f. Subject shows the new date and time");
   const symptomAfter = await prisma.symptomSubmission.findUnique({ where: { appointmentId: a1 } });
   const preAfter = await prisma.preVisitSummary.findUnique({ where: { appointmentId: a1 } });
   assert(symptomAfter?.id === symptomBefore?.id && preAfter?.id === preBefore?.id, "6. Symptom submission and pre-visit summary preserved");

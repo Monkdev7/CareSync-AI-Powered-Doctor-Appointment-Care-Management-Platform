@@ -142,7 +142,15 @@ async function runTests() {
   const n1 = await notifs(a1);
   assert(n1.length === 2, "1e. Two CANCELLATION notifications created");
   assert(n1.some((x) => x.userId === patientId) && n1.some((x) => x.userId !== patientId), "1f. One for patient and one for doctor");
-  assert(n1.every((x) => x.status === "PENDING" && x.body.includes("Feeling better")), "1g. Notifications queued as PENDING outbox rows with reason");
+  assert(n1.every((x) => x.status === "PENDING"), "1g. Notifications queued as PENDING outbox rows");
+  assert(n1.every((x) => !x.body.includes("Feeling better") && !x.body.includes("Reason:") && !x.subject.includes("Feeling better")), "1g2. The free-text reason is NOT included in either email (privacy)");
+  assert((await prisma.appointment.findUniqueOrThrow({ where: { id: a1 } })).cancellationReason === "Feeling better", "1g3. The reason is still stored on the appointment");
+  const n1Patient = n1.find((x) => x.userId === patientId)!;
+  const n1Doctor = n1.find((x) => x.userId !== patientId)!;
+  assert(n1Patient.body.includes("You cancelled your appointment with Dr. D One") && !n1Patient.body.includes("cancelled by the patient"), "1i. Patient-initiated: patient email says \"You cancelled ...\" with the doctor's name");
+  assert(n1Doctor.body.includes("P One has cancelled their appointment with you"), "1j. Patient-initiated: doctor email names the patient and who cancelled");
+  assert(n1.every((x) => x.body.includes(`Reference: ${a1}`) && x.body.includes("09:00 to 09:30") && x.body.includes("Asia/Kolkata") && x.body.includes("For further information about this appointment, please")), "1k. Both emails include the reference, start/end time, time zone and the neutral CareSync pointer");
+  assert(n1.every((x) => /^Appointment cancelled: (Mon|Tue|Wed|Thu|Fri|Sat|Sun) \d{1,2} \w{3} \d{4}, 09:00$/.test(x.subject)), "1l. Subject includes the appointment date");
   const ev1 = await events(a1);
   assert(ev1.every((e) => e.syncStatus === "PENDING_DELETE" && e.googleEventId), "1h. Synced events moved to PENDING_DELETE");
   assert(deleted.length === 0, "1i. No remote delete call made inside the request");
@@ -179,7 +187,12 @@ async function runTests() {
   assert(r5.statusCode === 200 && JSON.parse(r5.body).data.status === "CANCELLED", "5. Assigned doctor can cancel (no body)");
   assert(JSON.parse(r5.body).data.cancellationReason === null, "5b. Reason is optional");
   const n5 = await notifs(a2);
-  assert(n5.length === 2 && n5.every((x) => x.body.includes("the doctor")), "5c. Both parties notified, doctor named as canceller");
+  const n5Patient = n5.find((x) => x.userId === patientId);
+  const n5Doctor = n5.find((x) => x.userId !== patientId);
+  assert(n5.length === 2 && !!n5Patient && !!n5Doctor, "5c. Both parties notified");
+  assert(n5Patient!.body.includes("Dr. D One has cancelled your appointment"), "5d. Doctor-initiated: patient email says the doctor cancelled");
+  assert(n5Doctor!.body.includes("You cancelled the appointment with P One"), "5e. Doctor-initiated: doctor email says \"You cancelled ...\" with the patient's name");
+  assert(n5.every((x) => !x.body.includes("Reason:")), "5f. No reason line when none was given");
   assert((await events(a2)).every((e) => e.syncStatus === "DELETED" && e.googleEventId === null) || (await events(a2)).every((e) => e.syncStatus === "PENDING_DELETE"), "5d. Events queued for deletion");
 
   console.log("\n🧪 AUTHORISATION");

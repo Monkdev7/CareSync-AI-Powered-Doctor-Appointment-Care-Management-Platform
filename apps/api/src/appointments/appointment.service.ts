@@ -1,5 +1,11 @@
 import { prisma } from "../db.js";
 import { getAvailableSlots, getGeneratedSlots } from "../availability/availability.service.js";
+import {
+  bookingConfirmationEmail,
+  cancellationEmail,
+  rescheduleEmail,
+  type AppointmentEmailContext,
+} from "../notifications/notification.templates.js";
 import type { CreateHoldInput, ConfirmAppointmentInput } from "./appointment.schemas.js";
 
 const HOLD_DURATION_MINUTES = Number(process.env.SLOT_HOLD_DURATION_MINUTES) || 5;
@@ -151,24 +157,33 @@ export async function confirmAppointment(
     // 5. Create notification rows (outbox — actual email sending is M8)
     const doctorProfile = await tx.doctorProfile.findUnique({
       where: { id: hold.doctorProfileId },
-      select: { userId: true },
+      select: { userId: true, user: { select: { firstName: true, lastName: true } } },
+    });
+    const patientNames = await tx.user.findUnique({
+      where: { id: patientId },
+      select: { firstName: true, lastName: true },
     });
 
     await tx.calendarEvent.create({
       data: { appointmentId: appointment.id, userId: doctorProfile!.userId, syncStatus: "PENDING" },
     });
 
-    const dateStr = hold.slotDate instanceof Date
-      ? hold.slotDate.toISOString().split("T")[0]
-      : String(hold.slotDate);
+    const emailCtx: AppointmentEmailContext = {
+      appointmentId: appointment.id,
+      slot: { date: hold.slotDate, startTime: hold.slotStartTime, endTime: hold.slotEndTime },
+      doctor: doctorProfile!.user,
+      patient: patientNames,
+    };
+    const patientEmail = bookingConfirmationEmail("PATIENT", emailCtx);
+    const doctorEmail = bookingConfirmationEmail("DOCTOR", emailCtx);
 
     await tx.notification.createMany({
       data: [
         {
           userId: patientId,
           type: "BOOKING_CONFIRMATION",
-          subject: "Appointment Confirmed",
-          body: `Your appointment on ${dateStr} at ${hold.slotStartTime} has been confirmed.`,
+          subject: patientEmail.subject,
+          body: patientEmail.body,
           status: "PENDING",
           referenceId: appointment.id,
           referenceType: "appointment",
@@ -176,8 +191,8 @@ export async function confirmAppointment(
         {
           userId: doctorProfile!.userId,
           type: "BOOKING_CONFIRMATION",
-          subject: "New Appointment",
-          body: `A new appointment has been booked for ${dateStr} at ${hold.slotStartTime}.`,
+          subject: doctorEmail.subject,
+          body: doctorEmail.body,
           status: "PENDING",
           referenceId: appointment.id,
           referenceType: "appointment",
@@ -242,7 +257,8 @@ export async function cancelAppointment(
     const appointment = await tx.appointment.findUnique({
       where: { id: appointmentId },
       include: {
-        doctorProfile: { select: { userId: true } },
+        doctorProfile: { select: { userId: true, user: { select: { firstName: true, lastName: true } } } },
+        patient: { select: { firstName: true, lastName: true } },
         visitNote: { select: { id: true } },
       },
     });
@@ -282,17 +298,23 @@ export async function cancelAppointment(
       throw new AppError(409, "INVALID_STATUS", "Appointment status changed; please retry");
     }
 
-    const dateStr = appointment.slotDate.toISOString().split("T")[0];
-    const when = `${dateStr} at ${appointment.slotStartTime}`;
-    const byLabel = actor.role === "PATIENT" ? "the patient" : "the doctor";
-    const reasonSuffix = cleanReason ? ` Reason: ${cleanReason}` : "";
+    const emailCtx: AppointmentEmailContext = {
+      appointmentId: appointment.id,
+      slot: { date: appointment.slotDate, startTime: appointment.slotStartTime, endTime: appointment.slotEndTime },
+      doctor: appointment.doctorProfile.user,
+      patient: appointment.patient,
+    };
+    // The free-text reason is stored on the appointment but never emailed (privacy)
+    const cancelDetails = { cancelledBy: actor.role === "PATIENT" ? ("PATIENT" as const) : ("DOCTOR" as const) };
+    const patientEmail = cancellationEmail("PATIENT", emailCtx, cancelDetails);
+    const doctorEmail = cancellationEmail("DOCTOR", emailCtx, cancelDetails);
     await tx.notification.createMany({
       data: [
         {
           userId: appointment.patientId,
           type: "CANCELLATION",
-          subject: "Appointment Cancelled",
-          body: `Your appointment on ${when} has been cancelled by ${byLabel}.${reasonSuffix}`,
+          subject: patientEmail.subject,
+          body: patientEmail.body,
           status: "PENDING",
           referenceId: appointment.id,
           referenceType: "appointment",
@@ -300,8 +322,8 @@ export async function cancelAppointment(
         {
           userId: appointment.doctorProfile.userId,
           type: "CANCELLATION",
-          subject: "Appointment Cancelled",
-          body: `The appointment on ${when} has been cancelled by ${byLabel}.${reasonSuffix}`,
+          subject: doctorEmail.subject,
+          body: doctorEmail.body,
           status: "PENDING",
           referenceId: appointment.id,
           referenceType: "appointment",
@@ -370,7 +392,8 @@ export async function rescheduleAppointment(
     const appointment = await tx.appointment.findUnique({
       where: { id: appointmentId },
       include: {
-        doctorProfile: { select: { userId: true, user: { select: { isActive: true } } } },
+        doctorProfile: { select: { userId: true, user: { select: { isActive: true, firstName: true, lastName: true } } } },
+        patient: { select: { firstName: true, lastName: true } },
         visitNote: { select: { id: true } },
       },
     });
@@ -482,15 +505,22 @@ export async function rescheduleAppointment(
       },
     });
 
-    const oldWhen = `${oldDateStr} at ${appointment.slotStartTime}`;
-    const newWhen = `${newDateStr} at ${target.slotStartTime}`;
+    const emailCtx: AppointmentEmailContext = {
+      appointmentId,
+      slot: { date: target.slotDate, startTime: target.slotStartTime, endTime: target.slotEndTime },
+      doctor: appointment.doctorProfile.user,
+      patient: appointment.patient,
+    };
+    const previousSlot = { date: appointment.slotDate, startTime: appointment.slotStartTime, endTime: appointment.slotEndTime };
+    const patientEmail = rescheduleEmail("PATIENT", emailCtx, previousSlot);
+    const doctorEmail = rescheduleEmail("DOCTOR", emailCtx, previousSlot);
     await tx.notification.createMany({
       data: [
         {
           userId: appointment.patientId,
           type: "APPOINTMENT_RESCHEDULED",
-          subject: "Appointment Rescheduled",
-          body: `Your appointment on ${oldWhen} has been rescheduled to ${newWhen}.`,
+          subject: patientEmail.subject,
+          body: patientEmail.body,
           status: "PENDING",
           referenceId: appointmentId,
           referenceType: "appointment",
@@ -498,8 +528,8 @@ export async function rescheduleAppointment(
         {
           userId: appointment.doctorProfile.userId,
           type: "APPOINTMENT_RESCHEDULED",
-          subject: "Appointment Rescheduled",
-          body: `The appointment on ${oldWhen} has been rescheduled by the patient to ${newWhen}.`,
+          subject: doctorEmail.subject,
+          body: doctorEmail.body,
           status: "PENDING",
           referenceId: appointmentId,
           referenceType: "appointment",

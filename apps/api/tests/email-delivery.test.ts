@@ -20,6 +20,7 @@ import {
 import {
   NodemailerSender,
   buildTransportOptions,
+  formatFromAddress,
   SMTP_CONNECTION_TIMEOUT_MS,
   SMTP_GREETING_TIMEOUT_MS,
   SMTP_SOCKET_TIMEOUT_MS,
@@ -132,13 +133,13 @@ async function testSenderSelection() {
 async function testNodemailerSender() {
   console.log("\n🧪 NODEMAILER SENDER (fake transport)");
   const config: SmtpConfig = { host: "smtp.example.test", port: 587, secure: false, user: "mailer", password: PASSWORD, from: "care@example.test" };
-  const sentMail: Array<{ from: string; to: string; subject: string; text: string }> = [];
+  const sentMail: Array<{ from: string | { name: string; address: string }; to: string; subject: string; text: string }> = [];
   const okTransport: MailTransport = { sendMail: async (m) => { sentMail.push(m); return { accepted: [m.to], rejected: [] }; } };
 
   const out = await captureConsole(async () => {
     await new NodemailerSender(config, okTransport).send({ to: "patient@example.test", subject: "Appointment Confirmed", body: "Your appointment is at 09:00" });
   });
-  assert(sentMail.length === 1 && sentMail[0].from === "care@example.test" && sentMail[0].to === "patient@example.test" && sentMail[0].subject === "Appointment Confirmed" && sentMail[0].text === "Your appointment is at 09:00", "12. from, to, subject and text are passed correctly");
+  assert(sentMail.length === 1 && typeof sentMail[0].from === "object" && sentMail[0].from.name === "CareSync" && sentMail[0].from.address === "care@example.test" && sentMail[0].to === "patient@example.test" && sentMail[0].subject === "Appointment Confirmed" && sentMail[0].text === "Your appointment is at 09:00", "12. from, to, subject and text are passed correctly");
   assert(!out.includes(PASSWORD) && !out.includes("Your appointment is at 09:00"), "12b. Nothing sensitive (password, message content) is logged");
 
   const rejectTransport: MailTransport = { sendMail: async (m) => ({ accepted: [], rejected: [m.to] }) };
@@ -151,6 +152,10 @@ async function testNodemailerSender() {
   let caught: unknown = null;
   await new NodemailerSender(config, { sendMail: async () => { throw boom; } }).send({ to: "a@b.test", subject: "s", body: "b" }).catch((e) => { caught = e; });
   assert(caught === boom, "14. Transport failures propagate unchanged");
+
+  const fromObj = formatFromAddress("care@example.test") as { name: string; address: string };
+  assert(fromObj.name === "CareSync" && fromObj.address === "care@example.test", "12c. From gets the CareSync display name while EMAIL_FROM stays the sender address");
+  assert(formatFromAddress("Clinic Team <care@example.test>") === "Clinic Team <care@example.test>", "12d. An EMAIL_FROM that already has a display name is used unchanged");
 
   const opts = buildTransportOptions(config) as any;
   assert(opts.auth?.user === "mailer" && opts.auth?.pass === PASSWORD, "15. Authentication is included when both credentials exist");

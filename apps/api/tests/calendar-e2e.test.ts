@@ -117,6 +117,15 @@ async function runTests() {
   const appointmentId = JSON.parse(confRes.body).data.id;
   assert(confRes.statusCode === 201, "1. Appointment confirmed");
 
+  // 1b. Booking confirmation emails: names, slot details, reference; no clinical details
+  const bookingNotifs = await prisma.notification.findMany({ where: { referenceId: appointmentId, type: "BOOKING_CONFIRMATION" } });
+  const bookPatient = bookingNotifs.find((n) => n.userId === patientId);
+  const bookDoctor = bookingNotifs.find((n) => n.body && n.userId !== patientId);
+  assert(bookingNotifs.length === 2 && !!bookPatient && !!bookDoctor, "1b. Patient and doctor both receive a booking email");
+  assert(bookPatient!.body.includes("Dr. D Smith") && bookPatient!.body.includes("09:00 to 09:30") && bookPatient!.body.includes(`Reference: ${appointmentId}`), "1c. Patient email has the doctor's name, start/end time and reference");
+  assert(bookDoctor!.body.includes("P One") && bookDoctor!.body.includes("09:00 to 09:30") && bookDoctor!.body.includes(`Reference: ${appointmentId}`), "1d. Doctor email has the patient's name, start/end time and reference");
+  assert(!bookPatient!.body.includes("Test symptoms") && !bookDoctor!.body.includes("Test symptoms"), "1e. Emails never include symptoms");
+
   // 2. Verify TWO CalendarEvent records (patient + doctor)
   const calEvents = await prisma.calendarEvent.findMany({ where: { appointmentId } });
   assert(calEvents.length === 2, "2. Two CalendarEvent records created");
@@ -147,6 +156,15 @@ async function runTests() {
   // 5. Admin creates leave covering the appointment date → cancels appointment
   const leaveRes = await app.inject({ method: "POST", url: `/api/doctors/${doctorProfileId}/leave`, headers: { authorization: `Bearer ${adminToken}` }, payload: { startDate: monday, endDate: monday, reason: "Personal" } });
   assert(leaveRes.statusCode === 201, "5. Leave created (cancels appointment)");
+
+  // 5b. Leave email content: affected patient only, with doctor name, details, reason and rebooking guidance
+  const leaveNotifs = await prisma.notification.findMany({ where: { referenceId: appointmentId, type: "DOCTOR_LEAVE" } });
+  assert(leaveNotifs.length === 1 && leaveNotifs[0].userId === patientId, "5b. Only the affected patient is notified of the leave cancellation");
+  const leaveBody = leaveNotifs[0]?.body ?? "";
+  assert(leaveBody.includes("Dr. D Smith") && leaveBody.includes("because the doctor is on leave"), "5c. Leave email names the doctor and explains the doctor is on leave");
+  assert(leaveBody.includes("09:00 to 09:30") && leaveBody.includes("Asia/Kolkata") && leaveBody.includes(`Reference: ${appointmentId}`), "5d. Leave email shows original time with time zone and the appointment reference");
+  assert(leaveBody.includes("book another appointment") && (leaveNotifs[0]?.subject ?? "").includes("doctor on leave"), "5e. Leave email gives rebooking guidance and a clear subject");
+  assert(!leaveBody.includes("Personal") && !leaveBody.includes("Test symptoms"), "5f. Leave email does not leak the leave reason or symptoms");
 
   // 6. Verify appointment is cancelled
   const appt = await prisma.appointment.findUnique({ where: { id: appointmentId } });

@@ -9,10 +9,24 @@ export const SMTP_SOCKET_TIMEOUT_MS = 15_000;
 
 /** The part of a Nodemailer transport the sender needs (injectable in tests). */
 export interface MailTransport {
-  sendMail(options: { from: string; to: string; subject: string; text: string }): Promise<{
+  sendMail(options: { from: string | { name: string; address: string }; to: string; subject: string; text: string }): Promise<{
     accepted?: unknown[];
     rejected?: unknown[];
   }>;
+}
+
+/** Display name shown in the From header. */
+export const SENDER_DISPLAY_NAME = "CareSync";
+
+/**
+ * From header value: EMAIL_FROM stays the actual sender address and gets the
+ * CareSync display name. If EMAIL_FROM already contains a display name
+ * ("Name <addr>"), it is used unchanged.
+ */
+export function formatFromAddress(emailFrom: string): string | { name: string; address: string } {
+  const value = emailFrom.trim();
+  if (value.includes("<")) return value;
+  return { name: SENDER_DISPLAY_NAME, address: value };
 }
 
 /**
@@ -41,10 +55,10 @@ export function buildTransportOptions(config: SmtpConfig) {
  */
 export class NodemailerSender implements EmailSender {
   private transport: MailTransport;
-  private from: string;
+  private from: string | { name: string; address: string };
 
   constructor(config: SmtpConfig, transport?: MailTransport) {
-    this.from = config.from;
+    this.from = formatFromAddress(config.from);
     this.transport =
       transport ?? (nodemailer.createTransport(buildTransportOptions(config)) as unknown as MailTransport);
   }

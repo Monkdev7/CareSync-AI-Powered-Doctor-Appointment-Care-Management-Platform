@@ -117,6 +117,9 @@ const envSchema = z.object({
   DEFAULT_CONSULTATION_DURATION_MIN: z.coerce.number().default(30),
 
   // Notifications
+  // Clinic time zone label shown in emails (IANA name). Invalid values fall back
+  // to Asia/Kolkata at use time instead of failing startup.
+  CLINIC_TIME_ZONE: z.string().optional(),
   NOTIFICATION_MAX_RETRIES: z.coerce.number().default(3),
   APPOINTMENT_REMINDER_HOURS_BEFORE: z.coerce.number().default(24),
 }).superRefine(validateSmtpAuth);
