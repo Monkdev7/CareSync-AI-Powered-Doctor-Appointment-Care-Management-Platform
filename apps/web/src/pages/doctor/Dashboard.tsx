@@ -4,6 +4,7 @@ import { api } from "../../api";
 import CalendarConnection from "../../components/CalendarConnection";
 import NotificationsPanel from "../../components/NotificationsPanel";
 import UnreadBadge from "../../components/UnreadBadge";
+import DoctorVisitPanel from "../../components/DoctorVisitPanel";
 import { LayoutDashboard, Calendar, ClipboardList, FileText, LogOut, ArrowLeft, Activity, Stethoscope, Users, Bell } from "lucide-react";
 
 export default function DoctorDashboard() {
@@ -12,17 +13,12 @@ export default function DoctorDashboard() {
   const [appointments, setAppointments] = useState<any[]>([]);
   const [selected, setSelected] = useState<any>(null);
   const [preSummary, setPreSummary] = useState<any>(null);
-  const [visitNote, setVisitNote] = useState<any>(null);
-  const [noteForm, setNoteForm] = useState({ doctorNotes: "", diagnosis: "" });
-  const [rxForm, setRxForm] = useState({ instructions: "", medications: [{ name: "", dosage: "", frequency: "ONCE_DAILY", duration: "", startDate: "", endDate: "" }] });
-  const [msg, setMsg] = useState("");
-  const [msgType, setMsgType] = useState<"success"|"error">("success");
 
   useEffect(()=>{ load(); },[]);
   const load=async()=>{ const r=await api.get("/api/appointments",token); if(r.data) setAppointments(r.data); };
-  const selectAppt=async(a:any)=>{ setSelected(a);setView("selected");setMsg("");setVisitNote(null);setPreSummary(null); const pre=await api.get(`/api/appointments/${a.id}/pre-summary`,token);if(pre.data)setPreSummary(pre.data); const vn=await api.get(`/api/appointments/${a.id}/visit-note`,token);if(vn.data&&!vn.error)setVisitNote(vn.data); };
-  const submitNote=async()=>{ const r=await api.post(`/api/appointments/${selected.id}/visit-note`,noteForm,token);if(r.data){setVisitNote(r.data);setMsg("Visit note saved.");setMsgType("success");}else{setMsg(r.error?.message||"Failed");setMsgType("error");}};
-  const submitRx=async()=>{ const r=await api.post(`/api/appointments/${selected.id}/prescription`,rxForm,token);if(r.data){setMsg("Prescription saved.");setMsgType("success");}else{setMsg(r.error?.message||"Failed");setMsgType("error");}};
+  const selectAppt=async(a:any)=>{ setSelected(a);setView("selected");setPreSummary(null); const pre=await api.get(`/api/appointments/${a.id}/pre-summary`,token);if(pre.data)setPreSummary(pre.data); };
+  // The visit note (saved in DoctorVisitPanel) completes the appointment: reflect it here and in the list
+  const onVisitCompleted=()=>{ setSelected((s:any)=>s?{...s,status:"COMPLETED"}:s); load(); };
   const initials=user?`${user.firstName[0]}${user.lastName[0]}`:"";
   const confirmed=appointments.filter(a=>a.status==="CONFIRMED");
 
@@ -79,20 +75,9 @@ export default function DoctorDashboard() {
                   <div className="ai-section mb-md"><div className="ai-label"><Activity size={12}/>AI Pre-Visit Summary</div><div className="flex gap-sm mb-sm"><span className={`badge badge-${preSummary.urgencyLevel.toLowerCase()}`}>{preSummary.urgencyLevel}</span></div><p><strong>Chief complaint:</strong> {preSummary.chiefComplaint}</p><p style={{marginTop:4}}><strong>Suggested questions:</strong></p><ul style={{paddingLeft:16,marginTop:4}}>{preSummary.suggestedQuestions?.map((q:string,i:number)=><li key={i} style={{fontSize:11,marginBottom:2}}>{q}</li>)}</ul><p className="ai-disclaimer">AI-generated triage assistance only.</p></div>
                 )}
 
-                {msg&&<div className={`alert alert-${msgType} mb-md`}>{msg}</div>}
               </div>
               <div>
-                {!visitNote&&<div className="card mb-md"><div className="card-title">Clinical Notes</div><div className="form-group"><label className="form-label">Assessment / Notes</label><textarea value={noteForm.doctorNotes} onChange={e=>setNoteForm({...noteForm,doctorNotes:e.target.value})} rows={5} placeholder="Document findings..."/></div><div className="form-group"><label className="form-label">Diagnosis</label><input value={noteForm.diagnosis} onChange={e=>setNoteForm({...noteForm,diagnosis:e.target.value})} placeholder="Primary diagnosis"/></div><button className="btn btn-primary" onClick={submitNote}>Save Note</button></div>}
-                {visitNote&&(<>
-                  <div className="card mb-md" style={{borderLeft:"3px solid var(--success)"}}><div className="card-title">Visit Note</div><p style={{fontSize:12,color:"var(--text-2)"}}>{visitNote.doctorNotes}</p>{visitNote.diagnosis&&<p style={{fontSize:11,marginTop:4}}><strong>Dx:</strong> {visitNote.diagnosis}</p>}</div>
-                  <div className="card"><div className="card-title">Prescription</div>
-                    <div className="form-row"><div className="form-group"><label className="form-label">Medication</label><input value={rxForm.medications[0].name} onChange={e=>{const m=[...rxForm.medications];m[0].name=e.target.value;setRxForm({...rxForm,medications:m});}} placeholder="Drug name"/></div><div className="form-group"><label className="form-label">Dosage</label><input value={rxForm.medications[0].dosage} onChange={e=>{const m=[...rxForm.medications];m[0].dosage=e.target.value;setRxForm({...rxForm,medications:m});}} placeholder="500mg"/></div></div>
-                    <div className="form-row"><div className="form-group"><label className="form-label">Frequency</label><select value={rxForm.medications[0].frequency} onChange={e=>{const m=[...rxForm.medications];m[0].frequency=e.target.value;setRxForm({...rxForm,medications:m});}}><option value="ONCE_DAILY">Once daily</option><option value="TWICE_DAILY">Twice daily</option><option value="THREE_TIMES_DAILY">Three times daily</option><option value="EVERY_8_HOURS">Every 8 hours</option><option value="EVERY_12_HOURS">Every 12 hours</option></select></div><div className="form-group"><label className="form-label">Duration</label><input value={rxForm.medications[0].duration} onChange={e=>{const m=[...rxForm.medications];m[0].duration=e.target.value;setRxForm({...rxForm,medications:m});}} placeholder="7 days"/></div></div>
-                    <div className="form-row"><div className="form-group"><label className="form-label">Start</label><input type="date" value={rxForm.medications[0].startDate} onChange={e=>{const m=[...rxForm.medications];m[0].startDate=e.target.value;setRxForm({...rxForm,medications:m});}}/></div><div className="form-group"><label className="form-label">End</label><input type="date" value={rxForm.medications[0].endDate} onChange={e=>{const m=[...rxForm.medications];m[0].endDate=e.target.value;setRxForm({...rxForm,medications:m});}}/></div></div>
-                    <div className="form-group"><label className="form-label">Instructions</label><input value={rxForm.instructions} onChange={e=>setRxForm({...rxForm,instructions:e.target.value})} placeholder="Take with food"/></div>
-                    <button className="btn btn-primary" onClick={submitRx}>Save Prescription</button>
-                  </div>
-                </>)}
+                <DoctorVisitPanel key={selected.id} appointment={selected} onCompleted={onVisitCompleted}/>
               </div>
             </div>
           </>)}

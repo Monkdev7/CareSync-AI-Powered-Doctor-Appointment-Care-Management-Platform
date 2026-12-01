@@ -14,6 +14,8 @@ function parseDate(s: string): Date {
  * cancelAppointment, so the two operations serialize:
  * - cancellation commits first -> status is CANCELLED here -> 409
  * - note commits first -> cancellation sees the note -> 409 VISIT_NOTE_EXISTS
+ *
+ * The note and the appointment's CONFIRMED -> COMPLETED change commit together.
  */
 export async function createVisitNote(appointmentId: string, input: CreateVisitNoteInput) {
   return prisma.$transaction(async (tx) => {
@@ -31,7 +33,7 @@ export async function createVisitNote(appointmentId: string, input: CreateVisitN
     if (existing) {
       throw new AppError(409, "DUPLICATE", "Visit note already exists for this appointment");
     }
-    return tx.visitNote.create({
+    const note = await tx.visitNote.create({
       data: {
         appointmentId,
         doctorNotes: input.doctorNotes,
@@ -40,6 +42,14 @@ export async function createVisitNote(appointmentId: string, input: CreateVisitN
       },
       include: { prescriptions: { include: { medications: true } } },
     });
+    // The visit happened: a confirmed appointment becomes COMPLETED in the same
+    // transaction, so a failed note never leaves the status changed (and vice versa).
+    // Other statuses (NO_SHOW, ...) are left as they are.
+    await tx.appointment.updateMany({
+      where: { id: appointmentId, status: "CONFIRMED" },
+      data: { status: "COMPLETED" },
+    });
+    return note;
   });
 }
 

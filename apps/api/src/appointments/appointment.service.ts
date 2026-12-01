@@ -276,18 +276,20 @@ export async function cancelAppointment(
     // Repeated cancellation: success without duplicate side effects
     if (appointment.status === "CANCELLED") return;
 
-    if (appointment.status !== "CONFIRMED") {
-      throw new AppError(
-        409,
-        "INVALID_STATUS",
-        `Only confirmed appointments can be cancelled (current status: ${appointment.status})`
-      );
-    }
+    // Checked before the status: a visit note now also marks the appointment
+    // COMPLETED, and the visit note is the more specific reason to refuse.
     if (appointment.visitNote) {
       throw new AppError(
         409,
         "VISIT_NOTE_EXISTS",
         "Appointment cannot be cancelled because a visit note already exists"
+      );
+    }
+    if (appointment.status !== "CONFIRMED") {
+      throw new AppError(
+        409,
+        "INVALID_STATUS",
+        `Only confirmed appointments can be cancelled (current status: ${appointment.status})`
       );
     }
 
@@ -405,15 +407,16 @@ export async function rescheduleAppointment(
     if (!appointment || actor.role !== "PATIENT" || appointment.patientId !== actor.id) {
       throw new AppError(404, "NOT_FOUND", "Appointment not found");
     }
+    // Visit note first (it also marks the appointment COMPLETED): the more specific reason
+    if (appointment.visitNote) {
+      throw new AppError(409, "VISIT_NOTE_EXISTS", "Appointment cannot be rescheduled because a visit note already exists");
+    }
     if (appointment.status !== "CONFIRMED") {
       throw new AppError(
         409,
         "INVALID_STATUS",
         `Only confirmed appointments can be rescheduled (current status: ${appointment.status})`
       );
-    }
-    if (appointment.visitNote) {
-      throw new AppError(409, "VISIT_NOTE_EXISTS", "Appointment cannot be rescheduled because a visit note already exists");
     }
 
     const oldDateStr = appointment.slotDate.toISOString().split("T")[0];

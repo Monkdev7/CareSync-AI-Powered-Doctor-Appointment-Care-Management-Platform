@@ -27,6 +27,17 @@ export interface CalendarSyncOptions {
 
 const BATCH_SIZE = 50;
 
+/**
+ * Appointment statuses whose pending calendar creations and updates may still be
+ * synchronized. COMPLETED is included because saving a visit note completes the
+ * appointment, possibly before the workers reached its pending events (a creation
+ * from booking, or an update from a reschedule). CANCELLED, NO_SHOW and
+ * RESCHEDULED are excluded; deletions are handled separately.
+ */
+export const SYNCABLE_APPOINTMENT_STATUSES: Array<"CONFIRMED" | "COMPLETED"> = ["CONFIRMED", "COMPLETED"];
+/** Statuses for pending creations (same set; kept for existing imports). */
+export const CREATABLE_APPOINTMENT_STATUSES = SYNCABLE_APPOINTMENT_STATUSES;
+
 interface AppointmentTimes {
   slotDate: Date;
   slotStartTime: string;
@@ -98,10 +109,13 @@ async function recordFailure(
  * the sync status. Idempotent: SYNCED events are never reprocessed, and the
  * deterministic remote id makes a repeated create harmless.
  *
- * Only events whose appointment is still CONFIRMED are created. If an
- * appointment is cancelled while an event is being created, the status
- * transition below fails (the row is no longer PENDING) and the freshly
- * created remote event is deleted instead of being left active.
+ * Only events whose appointment is CONFIRMED or COMPLETED are created
+ * (COMPLETED: a visit note was saved before this worker reached a still-pending
+ * event; the visit happened, so the calendar entry is still correct). CANCELLED,
+ * NO_SHOW and RESCHEDULED appointments are never created. If an appointment is
+ * cancelled while an event is being created, the status transition below fails
+ * (the row is no longer PENDING) and the freshly created remote event is deleted
+ * instead of being left active.
  *
  * Users without a usable connection are skipped: their events stay PENDING and
  * no attempt is consumed. Failures are retried with backoff, up to 8 attempts.
@@ -119,7 +133,7 @@ export async function processPendingCalendarEvents(scope?: CalendarScope, option
   const pending = await prisma.calendarEvent.findMany({
     where: {
       syncStatus: "PENDING",
-      appointment: { status: "CONFIRMED" },
+      appointment: { status: { in: SYNCABLE_APPOINTMENT_STATUSES } },
       OR: retryPrefilter(now),
       ...(serviceable ? { userId: { in: serviceable } } : {}),
       ...(scope ? { AND: [scope] } : {}),
@@ -210,7 +224,9 @@ export async function processPendingCalendarEvents(scope?: CalendarScope, option
 /**
  * Process CalendarEvent records queued for update (PENDING_UPDATE), created by
  * appointment rescheduling. Pushes the appointment's current date/time to the
- * existing remote event in the event's own user's calendar.
+ * existing remote event in the event's own user's calendar. Runs for CONFIRMED and
+ * COMPLETED appointments (a visit may be completed before a queued update syncs);
+ * CANCELLED and other statuses are never updated.
  * - Success: SYNCED, only if the row was not changed meanwhile (updatedAt guard),
  *   so a newer reschedule or a cancellation is never overwritten. If the remote
  *   event had vanished and was recreated, its new id is stored.
@@ -233,7 +249,7 @@ export async function processPendingCalendarUpdates(scope?: CalendarScope, optio
     where: {
       syncStatus: "PENDING_UPDATE",
       googleEventId: { not: null },
-      appointment: { status: "CONFIRMED" },
+      appointment: { status: { in: SYNCABLE_APPOINTMENT_STATUSES } },
       OR: retryPrefilter(now),
       ...(serviceable ? { userId: { in: serviceable } } : {}),
       ...(scope ? { AND: [scope] } : {}),

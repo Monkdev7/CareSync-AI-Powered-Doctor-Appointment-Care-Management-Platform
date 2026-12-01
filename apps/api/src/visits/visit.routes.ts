@@ -46,6 +46,10 @@ export async function visitRoutes(app: FastifyInstance): Promise<void> {
 
       try {
         const note = await createVisitNote(id, parsed.data);
+        // The note (and the appointment's completion) are committed. Generate the patient
+        // summary in the background so a visit without a prescription also gets one;
+        // a summary failure cannot affect the note.
+        generatePostVisitSummary(note.id).catch(() => {});
         return reply.status(201).send({ data: note });
       } catch (error: any) {
         if (error instanceof AppError) {
@@ -108,8 +112,9 @@ export async function visitRoutes(app: FastifyInstance): Promise<void> {
 
       const prescription = await createPrescription(visitNote.id, parsed.data);
 
-      // Trigger post-visit summary generation (async, non-blocking)
-      generatePostVisitSummary(visitNote.id).catch(() => {});
+      // Refresh the visit's single summary so its medication schedule includes this
+      // prescription (replaced in place: never a second summary). Async, non-blocking.
+      generatePostVisitSummary(visitNote.id, { refresh: true }).catch(() => {});
 
       return reply.status(201).send({ data: prescription });
     }

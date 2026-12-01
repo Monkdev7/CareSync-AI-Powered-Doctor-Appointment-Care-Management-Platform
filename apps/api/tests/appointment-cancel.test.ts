@@ -55,6 +55,8 @@ async function cleanup() {
   const own = { appointment: { patient: { email: { startsWith: P } } } };
   await prisma.notification.deleteMany({ where: { user: { email: { startsWith: P } } } });
   await prisma.calendarEvent.deleteMany({ where: own });
+  // Creating a visit note now also generates a post-visit summary (it references the note)
+  await prisma.postVisitSummary.deleteMany({ where: { visitNote: own } });
   await prisma.visitNote.deleteMany({ where: own });
   await prisma.preVisitSummary.deleteMany({ where: own });
   await prisma.symptomSubmission.deleteMany({ where: { patient: { email: { startsWith: P } } } });
@@ -317,7 +319,7 @@ async function runTests() {
   assert(rn2.statusCode === 201, "19. Visit note created on a confirmed appointment");
   const rc2 = await cancel(patientToken, a10);
   assert(rc2.statusCode === 409 && JSON.parse(rc2.body).error.code === "VISIT_NOTE_EXISTS", "19b. Cancellation rejected after visit note committed");
-  assert((await prisma.appointment.findUnique({ where: { id: a10 } }))!.status === "CONFIRMED", "19c. Appointment stays CONFIRMED");
+  assert((await prisma.appointment.findUnique({ where: { id: a10 } }))!.status === "COMPLETED", "19c. Appointment is COMPLETED by the visit note and the refused cancellation leaves it so");
 
   console.log("\n🧪 CANCEL / VISIT NOTE RACE");
   const raceSlots = ["11:00", "11:30"];
