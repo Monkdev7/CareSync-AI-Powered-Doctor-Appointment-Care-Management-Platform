@@ -3,6 +3,7 @@ import { useAuth } from "../../context/AuthContext";
 import { api } from "../../api";
 import { LayoutDashboard, Users, UserPlus, CalendarOff, Clock, Settings, LogOut, Activity } from "lucide-react";
 import WorkingHoursManager from "../../components/WorkingHoursManager";
+import LeaveHistory from "../../components/LeaveHistory";
 import WorkingHoursEditor from "../../components/WorkingHoursEditor";
 import { createDoctorWithSchedule, defaultSchedule, partialSuccessMessage, retryScheduleSave, validateSchedule, type DayId, type DaySchedule } from "../../components/workingHours.logic";
 
@@ -19,6 +20,7 @@ export default function AdminDashboard() {
   const [createdDoc, setCreatedDoc] = useState<{id:string;name:string}|null>(null);
   const [hoursDoctorId, setHoursDoctorId] = useState("");
   const [leaveForm, setLeaveForm] = useState({doctorId:"",startDate:"",endDate:"",reason:""});
+  const [leaveRefresh, setLeaveRefresh] = useState(0);
 
   useEffect(()=>{ loadDoctors();loadSpecs(); },[]);
   const loadDoctors=async()=>{ const r=await api.get("/api/doctors",token);if(r.data)setDoctors(r.data); };
@@ -38,7 +40,8 @@ export default function AdminDashboard() {
     else if(r.stage==="schedule-failed"){setCreatedDoc({id:r.doctorId,name:`Dr. ${docForm.firstName} ${docForm.lastName}`});loadDoctors();setMsg(partialSuccessMessage(r.message));setMsgType("error");}
     else if(r.stage==="invalid"){setMsg("Fix the working-hours problems below before creating the doctor.");setMsgType("error");}
     else{setMsg(r.message);setMsgType("error");} };
-  const createLeave=async(e:React.FormEvent)=>{ e.preventDefault();setMsg(""); const r=await api.post(`/api/doctors/${leaveForm.doctorId}/leave`,{startDate:leaveForm.startDate,endDate:leaveForm.endDate,reason:leaveForm.reason},token); if(r.data){setMsg("Leave created. Affected appointments cancelled.");setMsgType("success");}else{setMsg(r.error?.message||"Failed");setMsgType("error");}};
+  const createLeave=async(e:React.FormEvent)=>{ e.preventDefault();setMsg(""); const r=await api.post(`/api/doctors/${leaveForm.doctorId}/leave`,{startDate:leaveForm.startDate,endDate:leaveForm.endDate,reason:leaveForm.reason},token); if(r.data){setMsg("Leave created. Affected appointments cancelled.");setMsgType("success");setLeaveRefresh(k=>k+1);}else{setMsg(r.error?.message||"Failed");setMsgType("error");}};
+  const leaveDoctor=doctors.find(d=>d.id===leaveForm.doctorId);
   const initials=user?`${user.firstName[0]}${user.lastName[0]}`:"";
 
   const nav=[
@@ -110,7 +113,8 @@ export default function AdminDashboard() {
 
           {view==="hours"&&(<WorkingHoursManager key={hoursDoctorId} doctors={doctors} initialDoctorId={hoursDoctorId||undefined} onSaved={loadDoctors}/>)}
 
-          {view==="leave"&&(<div className="card" style={{maxWidth:560}}>
+          {view==="leave"&&(<div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(320px,1fr))",gap:20,alignItems:"start"}}>
+          <div className="card">
             <div className="card-title">Doctor Leave</div>
             <div className="card-subtitle">Mark a doctor unavailable. Affected appointments will be cancelled and patients notified.</div>
             <form onSubmit={createLeave}>
@@ -119,6 +123,8 @@ export default function AdminDashboard() {
               <div className="form-group"><label className="form-label">Reason (optional)</label><input value={leaveForm.reason} onChange={e=>setLeaveForm({...leaveForm,reason:e.target.value})} placeholder="Personal, conference, etc."/></div>
               <button className="btn btn-primary">Create Leave</button>
             </form>
+          </div>
+          <LeaveHistory doctorId={leaveForm.doctorId} doctorName={leaveDoctor?`Dr. ${leaveDoctor.user.firstName} ${leaveDoctor.user.lastName}`:null} refreshKey={leaveRefresh}/>
           </div>)}
         </div>
       </div>
