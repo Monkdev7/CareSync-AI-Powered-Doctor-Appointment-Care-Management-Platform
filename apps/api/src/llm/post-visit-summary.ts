@@ -1,29 +1,13 @@
 import { z } from "zod";
 import { prisma } from "../db.js";
 import { getLLMProvider } from "./llm.service.js";
+import { POST_VISIT_SYSTEM, buildPostVisitPrompt } from "./prompts.js";
 
-const PostVisitSummarySchema = z.object({
-  patientExplanation: z.string().min(10).max(1000),
-  medicationSchedule: z.string().min(5).max(500),
-  followUpSteps: z.string().min(5).max(500),
+export const PostVisitSummarySchema = z.object({
+  patientExplanation: z.string().trim().min(10).max(1000),
+  medicationSchedule: z.string().trim().min(5).max(500),
+  followUpSteps: z.string().trim().min(5).max(500),
 });
-
-function buildPrompt(doctorNotes: string, diagnosis: string | null, medications: Array<{ name: string; dosage: string; frequency: string; duration: string }>): string {
-  const medList = medications.map((m) => `- ${m.name} ${m.dosage}, ${m.frequency}, for ${m.duration}`).join("\n");
-  return `You are a patient communication assistant. Given the following doctor's visit notes, create a patient-friendly summary.
-
-Doctor's notes: ${doctorNotes}
-${diagnosis ? `Diagnosis: ${diagnosis}` : ""}
-${medList ? `Medications:\n${medList}` : "No medications prescribed."}
-
-Respond in JSON format with:
-- patientExplanation: A clear, simple explanation of what the doctor found and recommended (patient-friendly language, max 1000 chars)
-- medicationSchedule: When and how to take prescribed medications (max 500 chars)
-- followUpSteps: What the patient should do next (max 500 chars)
-
-Return only valid JSON, no explanation.`;
-}
-
 type SummaryFields = {
   patientExplanation: string | null;
   medicationSchedule: string | null;
@@ -82,8 +66,7 @@ export async function generatePostVisitSummary(visitNoteId: string, options: Pos
     if (!visitNote) return; // nothing to summarise (and no row may reference a missing note)
 
     const allMeds = visitNote.prescriptions.flatMap((p) => p.medications);
-    const provider = getLLMProvider();
-    const prompt = buildPrompt(visitNote.doctorNotes, visitNote.diagnosis, allMeds);
+    const prompt = buildPostVisitPrompt({ doctorNotes: visitNote.doctorNotes, diagnosis: visitNote.diagnosis, medications: allMeds });
     const failure = (errorMessage: string, rawLlmResponse: string | null, llmProvider: string | null): SummaryFields => ({
       patientExplanation: null,
       medicationSchedule: null,
@@ -95,9 +78,21 @@ export async function generatePostVisitSummary(visitNoteId: string, options: Pos
     });
 
     let fields: SummaryFields;
+    let providerName: string | null = null;
     try {
-      const response = await provider.generate(prompt, { temperature: 0.3, maxTokens: 800 });
-      const parsed = PostVisitSummarySchema.safeParse(JSON.parse(response.content));
+      // Configuration errors (unsupported provider, missing key) are recorded as failures too
+      const provider = getLLMProvider();
+      providerName = provider.name;
+      const response = await provider.generate(prompt, { system: POST_VISIT_SYSTEM, task: "post_visit", temperature: 0.3, maxTokens: 800 });
+      let json: unknown;
+      try {
+        json = JSON.parse(response.content);
+      } catch {
+        json = undefined;
+      }
+      const parsed = json === undefined
+        ? ({ success: false, error: { message: "response is not valid JSON" } } as const)
+        : PostVisitSummarySchema.safeParse(json);
       fields = parsed.success
         ? {
             patientExplanation: parsed.data.patientExplanation,
@@ -110,7 +105,7 @@ export async function generatePostVisitSummary(visitNoteId: string, options: Pos
           }
         : failure(`Output validation failed: ${parsed.error.message}`, response.content, response.provider);
     } catch (error: any) {
-      fields = failure(error?.message || "LLM provider error", null, provider.name);
+      fields = failure(error?.message || "LLM provider error", null, providerName);
     }
 
     if (refresh && fields.isFailure) {

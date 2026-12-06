@@ -188,21 +188,30 @@ export function medicationReminderEmail(): EmailContent {
 }
 
 /**
- * Appointment reminder. Sent to the PATIENT only. Appointment logistics only:
- * no symptoms, diagnosis, prescriptions or other clinical details.
+ * Appointment reminder, for the patient (default) or the doctor. Appointment
+ * logistics only: no symptoms, diagnosis, prescriptions or other clinical
+ * details. The doctor's copy identifies the patient by name only.
  */
-export function appointmentReminderEmail(ctx: AppointmentEmailContext, options?: TemplateOptions): EmailContent {
+export function appointmentReminderEmail(
+  ctx: AppointmentEmailContext,
+  options?: TemplateOptions,
+  recipient: Recipient = "PATIENT"
+): EmailContent {
+  const intro =
+    recipient === "PATIENT"
+      ? `This is a reminder of your upcoming appointment with ${formatDoctorName(ctx.doctor)}.`
+      : `This is a reminder of your upcoming appointment with ${formatPatientName(ctx.patient)}.`;
   return {
     subject: `Appointment reminder: ${subjectWhen(ctx.slot)}`,
     body: [
-      greeting("PATIENT", ctx),
+      greeting(recipient, ctx),
       "",
-      `This is a reminder of your upcoming appointment with ${formatDoctorName(ctx.doctor)}.`,
+      intro,
       "",
       ...slotLines(ctx.slot, options),
-      `Doctor: ${formatDoctorName(ctx.doctor)}`,
+      ...counterpart(recipient, ctx),
       `Reference: ${ctx.appointmentId}`,
-      ...footer(options, "View your appointments in CareSync"),
+      ...footer(options, recipient === "PATIENT" ? "View your appointments in CareSync" : "View your schedule in CareSync"),
     ].join("\n"),
   };
 }

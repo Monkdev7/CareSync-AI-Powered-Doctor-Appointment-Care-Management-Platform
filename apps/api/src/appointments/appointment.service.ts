@@ -1,5 +1,5 @@
 import { prisma } from "../db.js";
-import { getAvailableSlots, getGeneratedSlots } from "../availability/availability.service.js";
+import { findSlotConflicts, getGeneratedSlots, lockDoctorSlots } from "../availability/availability.service.js";
 import { removeUnsentAppointmentReminders } from "../notifications/appointment-reminder.shared.js";
 import {
   bookingConfirmationEmail,
@@ -53,31 +53,43 @@ export async function createSlotHold(
     throw new AppError(404, "DOCTOR_NOT_FOUND", "Doctor not found or inactive");
   }
 
-  // 2. Validate the slot is in the available slots list
-  const availableSlots = await getAvailableSlots(input.doctorProfileId, input.slotDate);
-  const slotExists = availableSlots.some(
-    (s) => s.startTime === input.slotStartTime && s.endTime === input.slotEndTime
-  );
+  const slotDate = parseDateForDb(input.slotDate);
 
-  if (!slotExists) {
-    throw new AppError(409, "SLOT_UNAVAILABLE", "This slot is not available");
-  }
+  // 2–3. Check and create under the doctor's slot lock, so two overlapping
+  // requests cannot both pass the check (the unique index only covers equal
+  // start times).
+  return prisma.$transaction(async (tx) => {
+    await lockDoctorSlots(tx, input.doctorProfileId);
 
-  // 3. Create the hold — unique constraint handles race conditions
-  const expiresAt = new Date(Date.now() + HOLD_DURATION_MINUTES * 60 * 1000);
+    // The slot must be on the doctor's current grid (duration, working hours, leave)…
+    const grid = await getGeneratedSlots(tx, input.doctorProfileId, slotDate);
+    const onGrid = grid.some((s) => s.startTime === input.slotStartTime && s.endTime === input.slotEndTime);
+    // …and its range must not overlap a CONFIRMED appointment or an active hold.
+    const conflicts = onGrid
+      ? await findSlotConflicts(tx, input.doctorProfileId, slotDate, input.slotStartTime, input.slotEndTime)
+      : null;
+    if (!onGrid || !conflicts || conflicts.appointments.length > 0 || conflicts.holds.length > 0) {
+      throw new AppError(409, "SLOT_UNAVAILABLE", "This slot is not available");
+    }
 
-  const hold = await prisma.slotHold.create({
-    data: {
-      doctorProfileId: input.doctorProfileId,
-      patientId,
-      slotDate: parseDateForDb(input.slotDate),
-      slotStartTime: input.slotStartTime,
-      slotEndTime: input.slotEndTime,
-      expiresAt,
-    },
+    // Expired holds never block: remove an expired hold with the same start time
+    // so it cannot trip the (doctor, date, start) unique constraint.
+    await tx.slotHold.deleteMany({
+      where: { doctorProfileId: input.doctorProfileId, slotDate, slotStartTime: input.slotStartTime, expiresAt: { lte: new Date() } },
+    });
+
+    const expiresAt = new Date(Date.now() + HOLD_DURATION_MINUTES * 60 * 1000);
+    return tx.slotHold.create({
+      data: {
+        doctorProfileId: input.doctorProfileId,
+        patientId,
+        slotDate,
+        slotStartTime: input.slotStartTime,
+        slotEndTime: input.slotEndTime,
+        expiresAt,
+      },
+    });
   });
-
-  return hold;
 }
 
 /**
@@ -99,6 +111,18 @@ export async function confirmAppointment(
   input: ConfirmAppointmentInput
 ) {
   return prisma.$transaction(async (tx) => {
+    // 0. Take the doctor's slot lock BEFORE touching the hold row, the same
+    // order as hold creation and rescheduling (lock, then rows).
+    const owner: Array<{ doctorProfileId: string }> = await tx.$queryRawUnsafe(
+      `SELECT "doctorProfileId" FROM "SlotHold" WHERE "id"::text = $1 AND "patientId"::text = $2`,
+      input.holdId,
+      patientId
+    );
+    if (owner.length === 0) {
+      throw new AppError(409, "HOLD_EXPIRED", "Hold expired or invalid. Please select a new slot.");
+    }
+    await lockDoctorSlots(tx, owner[0].doctorProfileId);
+
     // 1. Atomically consume the hold and retrieve its data
     const deletedHolds: Array<{
       id: string;
@@ -125,6 +149,22 @@ export async function confirmAppointment(
     }
 
     const hold = deletedHolds[0];
+
+    // 1b. The held range must still be free: no CONFIRMED appointment (or other
+    // active hold) may overlap it now, even if one appeared after the hold was made.
+    const conflicts = await findSlotConflicts(tx, hold.doctorProfileId, hold.slotDate, hold.slotStartTime, hold.slotEndTime);
+    if (conflicts.appointments.length > 0 || conflicts.holds.length > 0) {
+      throw new AppError(409, "SLOT_ALREADY_BOOKED", "Appointment slot is no longer available");
+    }
+    // 1c. Leave creation deletes holds in its period under the same lock, so a
+    // surviving hold should never fall on leave; reject it anyway if it does.
+    const onLeave = await tx.doctorLeave.findFirst({
+      where: { doctorProfileId: hold.doctorProfileId, startDate: { lte: hold.slotDate }, endDate: { gte: hold.slotDate } },
+      select: { id: true },
+    });
+    if (onLeave) {
+      throw new AppError(409, "SLOT_UNAVAILABLE", "This slot is not available");
+    }
 
     // 2. Create the appointment (partial unique index prevents double-booking)
     const appointment = await tx.appointment.create({
@@ -388,6 +428,16 @@ export async function rescheduleAppointment(
   expectedCurrentSlot: { slotDate: string; slotStartTime: string }
 ) {
   await prisma.$transaction(async (tx) => {
+    // Lock order shared by every slot mutation: the doctor's slot lock FIRST,
+    // then rows. (Leave creation takes the doctor lock and then locks the
+    // appointments it cancels; taking the row lock first here could deadlock.)
+    // An appointment's doctor never changes, so it can be read before locking.
+    const owner = await tx.appointment.findUnique({ where: { id: appointmentId }, select: { doctorProfileId: true } });
+    if (!owner) {
+      throw new AppError(404, "NOT_FOUND", "Appointment not found");
+    }
+    await lockDoctorSlots(tx, owner.doctorProfileId);
+
     const locked: Array<{ id: string }> = await tx.$queryRawUnsafe(
       `SELECT "id" FROM "Appointment" WHERE "id"::text = $1 FOR UPDATE`,
       appointmentId
@@ -481,6 +531,16 @@ export async function rescheduleAppointment(
         "SLOT_UNAVAILABLE",
         "This slot is no longer available under the doctor's current schedule"
       );
+    }
+    // The new range must not overlap another CONFIRMED appointment or another
+    // active hold. The appointment itself and its own (already consumed) hold
+    // are excluded.
+    const conflicts = await findSlotConflicts(tx, appointment.doctorProfileId, target.slotDate, target.slotStartTime, target.slotEndTime, {
+      excludeAppointmentId: appointment.id,
+      excludeHoldId: target.id,
+    });
+    if (conflicts.appointments.length > 0 || conflicts.holds.length > 0) {
+      throw new AppError(409, "SLOT_ALREADY_BOOKED", "Appointment slot is no longer available");
     }
 
     // Update in place; the partial unique index guards against double-booking

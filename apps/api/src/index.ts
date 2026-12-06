@@ -12,8 +12,18 @@ import { notificationRoutes } from "./notifications/notification.routes.js";
 import { calendarRoutes } from "./calendar/calendar.routes.js";
 import { medicationRoutes } from "./medications/medication.routes.js";
 import { startJobs } from "./jobs/index.js";
+import { resolveLLMConfig } from "./llm/llm.service.js";
 
 const env = loadEnv();
+
+// Fail fast on an invalid LLM configuration instead of discovering it on the
+// first booking (and never silently running the mock in its place).
+try {
+  resolveLLMConfig();
+} catch (err) {
+  console.error(`❌ ${(err as Error).message}`);
+  process.exit(1);
+}
 
 const app = Fastify({
   logger: {

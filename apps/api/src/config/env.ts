@@ -100,12 +100,14 @@ const envSchema = z.object({
   // Email (SMTP, provider-independent)
   ...smtpShape,
 
-  // LLM (optional until Milestone 5)
-  LLM_PROVIDER: z.enum(["openai", "anthropic", "mock"]).default("mock"),
+  // LLM: "mock" (development default) or "openai". Other values are rejected;
+  // see llm/llm.service.ts resolveLLMConfig for the full rules (production must
+  // set LLM_PROVIDER explicitly; "openai" needs LLM_API_KEY).
+  LLM_PROVIDER: z.enum(["openai", "mock"], { errorMap: () => ({ message: 'LLM_PROVIDER must be "openai" or "mock"' }) }).default("mock"),
   LLM_MODEL: z.string().default("gpt-4o-mini"),
   LLM_API_KEY: z.string().optional(),
   LLM_TIMEOUT_MS: z.coerce.number().default(30000),
-  LLM_MAX_RETRIES: z.coerce.number().default(2),
+  LLM_MAX_RETRIES: z.coerce.number().int().min(0).max(5).default(2),
 
   // Google Calendar: optional, but all four are required once any is set (see google-config.ts)
   ...googleShape,
@@ -120,7 +122,11 @@ const envSchema = z.object({
   CLINIC_TIME_ZONE: z.string().optional(),
   NOTIFICATION_MAX_RETRIES: z.coerce.number().default(3),
   APPOINTMENT_REMINDER_HOURS_BEFORE: z.coerce.number().default(24),
-}).superRefine(validateSmtpAuth).superRefine(validateGoogleConfig);
+}).superRefine(validateSmtpAuth).superRefine(validateGoogleConfig).superRefine((env, ctx) => {
+  if (env.LLM_PROVIDER === "openai" && !env.LLM_API_KEY?.trim()) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["LLM_API_KEY"], message: 'LLM_API_KEY is required when LLM_PROVIDER is "openai"' });
+  }
+});
 
 export type Env = z.infer<typeof envSchema>;
 

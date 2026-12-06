@@ -362,6 +362,9 @@ async function runTests() {
   // Positive control: a hold valid under the new schedule succeeds
   await prisma.doctorWorkingHour.update({ where: { id: hours3.id }, data: { isActive: true } });
   await prisma.doctorProfile.update({ where: { id: doc3.id }, data: { consultationDurationMin: 45 } });
+  // The rejected holds above are still active and now count as busy ranges
+  // (09:30–10:00 and 10:00–10:30 overlap 09:45–10:30), so release them first.
+  await prisma.slotHold.deleteMany({ where: { id: { in: [hDur45, hDur60, hShort, hShift, hOff] } } });
   const hNew = await holdWith("09:45", "10:30");
   const rOk = await resched(patientToken, a11, hNew, d7, "09:00");
   assert(rOk.statusCode === 200, "30. Slot valid under the current schedule is accepted");

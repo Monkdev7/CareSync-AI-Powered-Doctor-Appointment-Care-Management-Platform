@@ -109,16 +109,93 @@ export async function getGeneratedSlots(
   return generateSlots(workingHour.startTime, workingHour.endTime, profile.consultationDurationMin);
 }
 
+// ─── Overlap detection ──────────────────────────────────────────────────────
+// Appointments and holds occupy a time RANGE [start, end). Two ranges conflict
+// when they overlap: existingStart < candidateEnd AND existingEnd > candidateStart.
+// Back-to-back ranges (09:00–09:30 then 09:30–10:00) do not overlap. Matching
+// start times alone is not enough once the consultation duration can change.
+
+/** True when [aStart, aEnd) and [bStart, bEnd) overlap ("HH:mm" strings). */
+export function rangesOverlap(aStart: string, aEnd: string, bStart: string, bEnd: string): boolean {
+  return timeToMinutes(aStart) < timeToMinutes(bEnd) && timeToMinutes(aEnd) > timeToMinutes(bStart);
+}
+
+export interface BusyRange {
+  id: string;
+  slotStartTime: string;
+  slotEndTime: string;
+}
+
+/** Candidate slots that overlap none of the busy ranges. */
+export function excludeOverlapping(slots: TimeSlot[], busy: BusyRange[]): TimeSlot[] {
+  return slots.filter((s) => !busy.some((b) => rangesOverlap(b.slotStartTime, b.slotEndTime, s.startTime, s.endTime)));
+}
+
+export interface SlotConflicts {
+  appointments: BusyRange[];
+  holds: BusyRange[];
+}
+
+/**
+ * CONFIRMED appointments and ACTIVE (unexpired) holds of a doctor on a date
+ * whose range overlaps [startTime, endTime). Expired holds never count.
+ * `excludeAppointmentId` / `excludeHoldId` leave out the caller's own rows.
+ */
+export async function findSlotConflicts(
+  db: Prisma.TransactionClient,
+  doctorProfileId: string,
+  slotDate: Date,
+  startTime: string,
+  endTime: string,
+  options: { excludeAppointmentId?: string; excludeHoldId?: string } = {}
+): Promise<SlotConflicts> {
+  const [appointments, holds] = await Promise.all([
+    db.appointment.findMany({
+      where: {
+        doctorProfileId,
+        slotDate,
+        status: "CONFIRMED",
+        ...(options.excludeAppointmentId ? { id: { not: options.excludeAppointmentId } } : {}),
+      },
+      select: { id: true, slotStartTime: true, slotEndTime: true },
+    }),
+    db.slotHold.findMany({
+      where: {
+        doctorProfileId,
+        slotDate,
+        expiresAt: { gt: new Date() },
+        ...(options.excludeHoldId ? { id: { not: options.excludeHoldId } } : {}),
+      },
+      select: { id: true, slotStartTime: true, slotEndTime: true },
+    }),
+  ]);
+  const hit = (r: BusyRange) => rangesOverlap(r.slotStartTime, r.slotEndTime, startTime, endTime);
+  return { appointments: appointments.filter(hit), holds: holds.filter(hit) };
+}
+
+/**
+ * Serialise slot mutations for one doctor: a transaction-scoped PostgreSQL
+ * advisory lock (released automatically at COMMIT/ROLLBACK). Hold creation,
+ * confirmation and rescheduling all take it before their conflict check, so
+ * two overlapping requests for the same doctor cannot both pass the check.
+ * No schema change is needed. The first key namespaces CareSync slot locks.
+ */
+const SLOT_LOCK_NAMESPACE = 72_410_001;
+export async function lockDoctorSlots(tx: Prisma.TransactionClient, doctorProfileId: string): Promise<void> {
+  await tx.$queryRawUnsafe(
+    `SELECT 1 AS locked FROM pg_advisory_xact_lock($1::int, hashtext($2))`,
+    SLOT_LOCK_NAMESPACE,
+    doctorProfileId
+  );
+}
+
 /**
  * Get available slots for a doctor on a given date.
  *
  * Algorithm:
- * 1. Get doctor's working hours for the requested day of week.
- * 2. Check if date falls within any doctor leave → return [] if yes.
- * 3. Generate all possible slots from working hours.
- * 4. Subtract slots occupied by CONFIRMED appointments.
- * 5. Subtract slots with active (non-expired) SlotHolds.
- * 6. Return remaining available slots.
+ * 1. The doctor's slot grid for the date (current duration, working hours, leave).
+ * 2. Remove every slot whose time RANGE overlaps a CONFIRMED appointment.
+ * 3. Remove every slot whose time range overlaps an active (unexpired) hold.
  *
  * Timezone assumption: Dates are stored as @db.Date (date only, no time).
  * Slot times are stored as HH:mm strings. No timezone conversion is performed.
@@ -128,43 +205,19 @@ export async function getAvailableSlots(
   dateStr: string
 ): Promise<TimeSlot[]> {
   const date = parseDateString(dateStr);
-
-  // Steps 1-4: the doctor's slot grid for that date (duration, working hours, leave)
   const allSlots = await getGeneratedSlots(prisma, doctorProfileId, date);
-
   if (allSlots.length === 0) return [];
 
-  // 5. Get confirmed appointments for this doctor on this date
-  const confirmedAppointments = await prisma.appointment.findMany({
-    where: {
-      doctorProfileId,
-      slotDate: date,
-      status: "CONFIRMED",
-    },
-    select: { slotStartTime: true },
-  });
+  const [confirmedAppointments, activeHolds] = await Promise.all([
+    prisma.appointment.findMany({
+      where: { doctorProfileId, slotDate: date, status: "CONFIRMED" },
+      select: { id: true, slotStartTime: true, slotEndTime: true },
+    }),
+    prisma.slotHold.findMany({
+      where: { doctorProfileId, slotDate: date, expiresAt: { gt: new Date() } },
+      select: { id: true, slotStartTime: true, slotEndTime: true },
+    }),
+  ]);
 
-  const bookedStartTimes = new Set(
-    confirmedAppointments.map((a) => a.slotStartTime)
-  );
-
-  // 6. Get active slot holds (not expired)
-  const now = new Date();
-  const activeHolds = await prisma.slotHold.findMany({
-    where: {
-      doctorProfileId,
-      slotDate: date,
-      expiresAt: { gt: now },
-    },
-    select: { slotStartTime: true },
-  });
-
-  const heldStartTimes = new Set(activeHolds.map((h) => h.slotStartTime));
-
-  // 7. Filter available slots
-  return allSlots.filter(
-    (slot) =>
-      !bookedStartTimes.has(slot.startTime) &&
-      !heldStartTimes.has(slot.startTime)
-  );
+  return excludeOverlapping(allSlots, [...confirmedAppointments, ...activeHolds]);
 }
