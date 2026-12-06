@@ -1,10 +1,12 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useAuth } from "../../context/AuthContext";
 import { api } from "../../api";
 import { LayoutDashboard, Users, UserPlus, CalendarOff, Clock, Settings, LogOut, Activity } from "lucide-react";
 import WorkingHoursManager from "../../components/WorkingHoursManager";
 import LeaveHistory from "../../components/LeaveHistory";
 import WorkingHoursEditor from "../../components/WorkingHoursEditor";
+import DoctorStatusControl from "../../components/DoctorStatusControl";
+import { changeDoctorStatus, statusAction } from "../../components/doctorStatus.logic";
 import { createDoctorWithSchedule, defaultSchedule, partialSuccessMessage, retryScheduleSave, validateSchedule, type DayId, type DaySchedule } from "../../components/workingHours.logic";
 
 export default function AdminDashboard() {
@@ -21,6 +23,10 @@ export default function AdminDashboard() {
   const [hoursDoctorId, setHoursDoctorId] = useState("");
   const [leaveForm, setLeaveForm] = useState({doctorId:"",startDate:"",endDate:"",reason:""});
   const [leaveRefresh, setLeaveRefresh] = useState(0);
+  // Activate / deactivate: one request at a time (ref blocks double clicks before re-render).
+  const [statusConfirmId, setStatusConfirmId] = useState<string|null>(null);
+  const [statusPendingId, setStatusPendingId] = useState<string|null>(null);
+  const statusBusy = useRef(false);
 
   useEffect(()=>{ loadDoctors();loadSpecs(); },[]);
   const loadDoctors=async()=>{ const r=await api.get("/api/doctors",token);if(r.data)setDoctors(r.data); };
@@ -41,6 +47,10 @@ export default function AdminDashboard() {
     else if(r.stage==="invalid"){setMsg("Fix the working-hours problems below before creating the doctor.");setMsgType("error");}
     else{setMsg(r.message);setMsgType("error");} };
   const createLeave=async(e:React.FormEvent)=>{ e.preventDefault();setMsg(""); const r=await api.post(`/api/doctors/${leaveForm.doctorId}/leave`,{startDate:leaveForm.startDate,endDate:leaveForm.endDate,reason:leaveForm.reason},token); if(r.data){setMsg("Leave created. Affected appointments cancelled.");setMsgType("success");setLeaveRefresh(k=>k+1);}else{setMsg(r.error?.message||"Failed");setMsgType("error");}};
+  const runStatusChange=async(d:any)=>{ setStatusConfirmId(null); setMsg("");
+    const result=await changeDoctorStatus({api,token,doctor:d,isBusy:()=>statusBusy.current,setBusy:(b)=>{statusBusy.current=b;setStatusPendingId(b?d.id:null);},reload:loadDoctors});
+    if(result){setMsg(result.text);setMsgType(result.type);} };
+  const onStatusAction=(d:any)=>{ if(statusBusy.current)return; if(statusAction(d)==="deactivate"){setMsg("");setStatusConfirmId(d.id);} else void runStatusChange(d); };
   const leaveDoctor=doctors.find(d=>d.id===leaveForm.doctorId);
   const initials=user?`${user.firstName[0]}${user.lastName[0]}`:"";
 
@@ -86,7 +96,7 @@ export default function AdminDashboard() {
 
           {view==="doctors"&&(<>
             <div className="card"><div className="card-title">All Doctors</div>
-              <div className="table-wrap"><table><thead><tr><th>Doctor</th><th>Email</th><th>Specialisation</th><th>Qualifications</th><th>Duration</th><th>Status</th></tr></thead><tbody>{doctors.map(d=><tr key={d.id}><td style={{fontWeight:500}}>Dr. {d.user.firstName} {d.user.lastName}</td><td style={{color:"var(--text-3)"}}>{d.user.email}</td><td>{d.specialisation?.name}</td><td style={{fontSize:11}}>{d.qualifications?.join(", ")}</td><td>{d.consultationDurationMin} min</td><td><span className={`badge ${d.user.isActive?"badge-confirmed":"badge-cancelled"}`}>{d.user.isActive?"Active":"Inactive"}</span></td></tr>)}</tbody></table></div>
+              <div className="table-wrap"><table><thead><tr><th>Doctor</th><th>Email</th><th>Specialisation</th><th>Qualifications</th><th>Duration</th><th>Status</th><th><span className="sr-only">Account actions</span></th></tr></thead><tbody>{doctors.map(d=><tr key={d.id}><td style={{fontWeight:500}}>Dr. {d.user.firstName} {d.user.lastName}</td><td style={{color:"var(--text-3)"}}>{d.user.email}</td><td>{d.specialisation?.name}</td><td style={{fontSize:11}}>{d.qualifications?.join(", ")}</td><td>{d.consultationDurationMin} min</td><td><span className={`badge ${d.user.isActive?"badge-confirmed":"badge-cancelled"}`}>{d.user.isActive?"Active":"Inactive"}</span></td><td><DoctorStatusControl doctor={d} confirming={statusConfirmId===d.id} pending={statusPendingId===d.id} locked={statusPendingId!==null&&statusPendingId!==d.id} onAction={()=>onStatusAction(d)} onConfirm={()=>void runStatusChange(d)} onCancel={()=>setStatusConfirmId(null)}/></td></tr>)}</tbody></table></div>
             </div>
           </>)}
 
