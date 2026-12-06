@@ -69,8 +69,14 @@ export async function doctorRoutes(app: FastifyInstance): Promise<void> {
       if (query.specialisationId) {
         filters.specialisationId = query.specialisationId;
       }
-      if (query.isActive !== undefined) {
-        filters.isActive = query.isActive === "true";
+      if (request.user!.role === "ADMIN") {
+        // Admins manage every doctor, including deactivated accounts.
+        if (query.isActive !== undefined) {
+          filters.isActive = query.isActive === "true";
+        }
+      } else {
+        // Patient-facing (and other non-admin) directory: active doctors only.
+        filters.isActive = true;
       }
 
       const doctors = await listDoctors(filters);
@@ -223,6 +229,13 @@ export async function doctorRoutes(app: FastifyInstance): Promise<void> {
       if (!doctor) {
         return reply.status(404).send({
           error: { code: "NOT_FOUND", message: "Doctor not found" },
+        });
+      }
+      // Same rule and error as the slot-hold endpoint (createSlotHold): a
+      // deactivated doctor has no bookable availability.
+      if (!doctor.user.isActive) {
+        return reply.status(404).send({
+          error: { code: "DOCTOR_NOT_FOUND", message: "Doctor not found or inactive" },
         });
       }
 
