@@ -26,14 +26,14 @@ export default function DoctorDashboard() {
     <div className="shell">
       <aside className="sidebar">
         <div className="sidebar-brand"><Stethoscope size={18}/>CareSync</div>
-        <nav className="sidebar-nav">
+        <nav className="sidebar-nav" aria-label="Main navigation">
           <div className="sidebar-section">
             <div className="sidebar-section-title">Clinical</div>
-            <button className={`sidebar-link ${view==="schedule"?"active":""}`} onClick={()=>{setView("schedule");setSelected(null);}}><Calendar size={16}/>Schedule</button>
+            <button className={`sidebar-link ${view==="schedule"?"active":""}`} onClick={()=>{setView("schedule");setSelected(null);}} aria-current={view==="schedule"?"page":undefined}><Calendar size={16}/>Schedule</button>
             <button className="sidebar-link"><Users size={16}/>Patients</button>
             <button className="sidebar-link"><FileText size={16}/>Visit Notes</button>
             <button className="sidebar-link"><ClipboardList size={16}/>Prescriptions</button>
-            <button className={`sidebar-link ${view==="notifications"?"active":""}`} onClick={()=>{setView("notifications");setSelected(null);}}><Bell size={16}/>Notifications</button>
+            <button className={`sidebar-link ${view==="notifications"?"active":""}`} onClick={()=>{setView("notifications");setSelected(null);}} aria-current={view==="notifications"?"page":undefined}><Bell size={16}/>Notifications</button>
           </div>
         </nav>
         <div className="sidebar-footer">
@@ -46,7 +46,7 @@ export default function DoctorDashboard() {
         <header className="topbar"><span className="topbar-title">{view==="schedule"?"Schedule":view==="notifications"?"Notifications":"Patient Appointment"}</span>
           <div className="topbar-right"><button className="btn btn-ghost btn-sm" aria-label="Notifications" style={{position:"relative"}} onClick={()=>{setView("notifications");setSelected(null);}}><Bell size={14}/><UnreadBadge/></button></div>
         </header>
-        <div className="content">
+        <div className="content" role="main">
           {view==="schedule"&&(<>
             <CalendarConnection />
             <div className="stats" style={{gridTemplateColumns:"repeat(3,1fr)"}}>

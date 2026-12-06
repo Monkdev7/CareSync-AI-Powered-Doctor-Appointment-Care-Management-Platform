@@ -1,11 +1,13 @@
 import { useState } from "react";
 import { useAuth } from "../context/AuthContext";
-import { useNavigate, Link } from "react-router-dom";
+import { Link, Navigate, useLocation } from "react-router-dom";
 import { Activity, Shield, Calendar, Brain } from "lucide-react";
+import { homePath, postLoginPath } from "../context/auth.logic";
+import AuthStatusScreen from "../components/AuthStatusScreen";
 
 export default function Login() {
-  const { login } = useAuth();
-  const nav = useNavigate();
+  const { login, user, status } = useAuth();
+  const location = useLocation();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
@@ -13,8 +15,16 @@ export default function Login() {
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault(); setError(""); setLoading(true);
-    try { await login(email, password); nav("/"); } catch (err: any) { setError(err.message); } finally { setLoading(false); }
+    // On success the auth status becomes "authenticated" and the redirect below runs.
+    try { await login(email, password); } catch (err: any) { setError(err.message); } finally { setLoading(false); }
   };
+
+  // A saved session is still being confirmed: wait rather than flash the form.
+  if (status === "restoring") return <AuthStatusScreen kind="loading" />;
+  // Already signed in (e.g. a refresh on /login, or just signed in): go to the portal.
+  if (status === "authenticated" && user && homePath(user) !== "/login") {
+    return <Navigate to={postLoginPath((location.state as { from?: unknown } | null)?.from, user)} replace />;
+  }
 
   return (
     <div className="auth-wrap">

@@ -56,10 +56,10 @@ export default function AdminDashboard() {
     <div className="shell">
       <aside className="sidebar">
         <div className="sidebar-brand"><Settings size={18}/>CareSync Admin</div>
-        <nav className="sidebar-nav">
+        <nav className="sidebar-nav" aria-label="Main navigation">
           <div className="sidebar-section">
             <div className="sidebar-section-title">Management</div>
-            {nav.map(n=><button key={n.id} className={`sidebar-link ${view===n.id?"active":""}`} onClick={()=>setView(n.id as any)}><n.icon size={16}/>{n.label}</button>)}
+            {nav.map(n=><button key={n.id} className={`sidebar-link ${view===n.id?"active":""}`} aria-current={view===n.id?"page":undefined} onClick={()=>setView(n.id as any)}><n.icon size={16}/>{n.label}</button>)}
           </div>
         </nav>
         <div className="sidebar-footer">
@@ -70,8 +70,8 @@ export default function AdminDashboard() {
 
       <div className="main-area">
         <header className="topbar"><span className="topbar-title">{nav.find(n=>n.id===view)?.label||"Admin"}</span></header>
-        <div className="content">
-          {msg&&<div className={`alert alert-${msgType} mb-md`}>{msg}</div>}
+        <div className="content" role="main">
+          {msg&&<div className={`alert alert-${msgType} mb-md`} role={msgType==="error"?"alert":"status"}>{msg}</div>}
 
           {view==="overview"&&(<>
             <div className="stats" style={{gridTemplateColumns:"repeat(3,1fr)"}}>
