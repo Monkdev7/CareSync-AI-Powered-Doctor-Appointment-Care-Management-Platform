@@ -34,9 +34,11 @@ export default function WorkingHoursEditor({ days, dayErrors, warnings = [], dur
             max={MAX_DURATION}
             value={durationMin}
             disabled={disabled}
+            aria-invalid={durationError ? true : undefined}
+            aria-describedby={durationError ? "wh-duration-error" : undefined}
             onChange={(e) => onDurationChange(e.target.value === "" ? "" : Number(e.target.value))}
           />
-          {durationError && <div className="text-sm" style={{ color: "var(--danger)", marginTop: 4 }} role="alert">{durationError}</div>}
+          {durationError && <div className="form-error" id="wh-duration-error" role="alert">{durationError}</div>}
         </div>
       )}
 
@@ -44,23 +46,21 @@ export default function WorkingHoursEditor({ days, dayErrors, warnings = [], dur
         const d = days.find((x) => x.day === id)!;
         const error = dayErrors[id];
         return (
-          <div key={id} style={{ padding: "6px 0", borderBottom: "1px solid var(--border)" }} data-day={id}>
-            <div className="flex gap-sm" style={{ alignItems: "center" }}>
-              <label style={{ width: 120, display: "flex", alignItems: "center", gap: 6, fontSize: 12 }}>
+          <div key={id} className="wh-day" data-day={id}>
+              <label className="wh-day-label">
                 <input type="checkbox" checked={d.enabled} disabled={disabled} onChange={(e) => onDayChange(id, { enabled: e.target.checked })} />
                 {label}
               </label>
               {d.enabled ? (
                 <>
-                  <input type="time" aria-label={`${label} start time`} value={d.start} disabled={disabled} onChange={(e) => onDayChange(id, { start: e.target.value })} style={{ width: 120 }} />
+                  <input type="time" aria-label={`${label} start time`} value={d.start} disabled={disabled} aria-invalid={error ? true : undefined} onChange={(e) => onDayChange(id, { start: e.target.value })} />
                   <span className="text-muted text-sm">to</span>
-                  <input type="time" aria-label={`${label} end time`} value={d.end} disabled={disabled} onChange={(e) => onDayChange(id, { end: e.target.value })} style={{ width: 120 }} />
+                  <input type="time" aria-label={`${label} end time`} value={d.end} disabled={disabled} aria-invalid={error ? true : undefined} onChange={(e) => onDayChange(id, { end: e.target.value })} />
                 </>
               ) : (
                 <span className="text-muted text-sm">Unavailable</span>
               )}
-            </div>
-            {error && <div className="text-sm" style={{ color: "var(--danger)", marginTop: 4, marginLeft: 126 }} role="alert">{error}</div>}
+            {error && <div className="form-error wh-day-error" role="alert">{error}</div>}
           </div>
         );
       })}

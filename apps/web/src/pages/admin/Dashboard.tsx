@@ -84,58 +84,66 @@ export default function AdminDashboard() {
           {msg&&<div className={`alert alert-${msgType} mb-md`} role={msgType==="error"?"alert":"status"}>{msg}</div>}
 
           {view==="overview"&&(<>
-            <div className="stats" style={{gridTemplateColumns:"repeat(3,1fr)"}}>
+            <header className="page-header page-header-compact"><div><h1 className="page-title">Admin overview</h1><p className="page-subtitle">Clinic doctors, specialisations and account status at a glance.</p></div></header>
+            <div className="stats stats-3">
               <div className="stat"><div className="stat-label">Doctors</div><div className="stat-value">{doctors.length}</div></div>
               <div className="stat"><div className="stat-label">Specialisations</div><div className="stat-value">{specs.length}</div></div>
               <div className="stat"><div className="stat-label">System</div><div className="stat-value" style={{fontSize:14,color:"var(--success)"}}>Operational</div></div>
             </div>
-            <div className="card"><div className="card-title">Registered Doctors</div>
-              <div className="table-wrap"><table><thead><tr><th>Doctor</th><th>Specialisation</th><th>Duration</th><th>Status</th></tr></thead><tbody>{doctors.map(d=><tr key={d.id}><td style={{fontWeight:500}}>Dr. {d.user.firstName} {d.user.lastName}</td><td>{d.specialisation?.name}</td><td>{d.consultationDurationMin} min</td><td><span className={`badge ${d.user.isActive?"badge-confirmed":"badge-cancelled"}`}>{d.user.isActive?"Active":"Inactive"}</span></td></tr>)}</tbody></table></div>
-            </div>
+            <section className="card" aria-labelledby="adm-registered-title"><div className="card-header"><h2 className="card-title" id="adm-registered-title">Registered Doctors</h2><button type="button" className="btn btn-outline btn-sm" onClick={()=>setView("doctors")}>Manage doctors</button></div>
+              {doctors.length===0?<div className="empty"><Users size={24}/><h3>No doctors yet</h3><p>Doctors you register appear here.</p></div>:
+              <div className="table-wrap"><table><thead><tr><th scope="col">Doctor</th><th scope="col">Specialisation</th><th scope="col">Duration</th><th scope="col">Status</th></tr></thead><tbody>{doctors.map(d=><tr key={d.id}><td className="cell-strong">Dr. {d.user.firstName} {d.user.lastName}</td><td>{d.specialisation?.name}</td><td className="cell-nowrap">{d.consultationDurationMin} min</td><td><span className={`badge ${d.user.isActive?"badge-confirmed":"badge-cancelled"}`}>{d.user.isActive?"Active":"Inactive"}</span></td></tr>)}</tbody></table></div>}
+            </section>
           </>)}
 
           {view==="doctors"&&(<>
-            <div className="card"><div className="card-title">All Doctors</div>
-              <div className="table-wrap"><table><thead><tr><th>Doctor</th><th>Email</th><th>Specialisation</th><th>Qualifications</th><th>Duration</th><th>Status</th><th><span className="sr-only">Account actions</span></th></tr></thead><tbody>{doctors.map(d=><tr key={d.id}><td style={{fontWeight:500}}>Dr. {d.user.firstName} {d.user.lastName}</td><td style={{color:"var(--text-3)"}}>{d.user.email}</td><td>{d.specialisation?.name}</td><td style={{fontSize:11}}>{d.qualifications?.join(", ")}</td><td>{d.consultationDurationMin} min</td><td><span className={`badge ${d.user.isActive?"badge-confirmed":"badge-cancelled"}`}>{d.user.isActive?"Active":"Inactive"}</span></td><td><DoctorStatusControl doctor={d} confirming={statusConfirmId===d.id} pending={statusPendingId===d.id} locked={statusPendingId!==null&&statusPendingId!==d.id} onAction={()=>onStatusAction(d)} onConfirm={()=>void runStatusChange(d)} onCancel={()=>setStatusConfirmId(null)}/></td></tr>)}</tbody></table></div>
-            </div>
+            <header className="page-header page-header-compact"><div><h1 className="page-title">Doctors</h1><p className="page-subtitle">Every doctor account, active and inactive. Deactivated doctors are hidden from patients; existing appointments are kept.</p></div><button type="button" className="btn btn-primary btn-sm" onClick={()=>setView("create")}><UserPlus size={14}/>Add doctor</button></header>
+            <section className="card" aria-labelledby="adm-doctors-title"><div className="card-header"><h2 className="card-title" id="adm-doctors-title">All Doctors</h2><span className="text-muted text-sm">{doctors.length} total · {doctors.filter(d=>d.user.isActive).length} active</span></div>
+              {doctors.length===0?<div className="empty"><Users size={24}/><h3>No doctors yet</h3><p>Use Add doctor to register the first doctor.</p></div>:
+              <div className="table-wrap"><table><thead><tr><th scope="col">Doctor</th><th scope="col">Email</th><th scope="col">Specialisation</th><th scope="col">Qualifications</th><th scope="col">Duration</th><th scope="col">Status</th><th scope="col"><span className="sr-only">Account actions</span></th></tr></thead><tbody>{doctors.map(d=><tr key={d.id}><td className="cell-strong">Dr. {d.user.firstName} {d.user.lastName}</td><td className="cell-muted">{d.user.email}</td><td>{d.specialisation?.name}</td><td className="cell-muted">{d.qualifications?.join(", ")}</td><td className="cell-nowrap">{d.consultationDurationMin} min</td><td><span className={`badge ${d.user.isActive?"badge-confirmed":"badge-cancelled"}`}>{d.user.isActive?"Active":"Inactive"}</span></td><td><DoctorStatusControl doctor={d} confirming={statusConfirmId===d.id} pending={statusPendingId===d.id} locked={statusPendingId!==null&&statusPendingId!==d.id} onAction={()=>onStatusAction(d)} onConfirm={()=>void runStatusChange(d)} onCancel={()=>setStatusConfirmId(null)}/></td></tr>)}</tbody></table></div>}
+            </section>
           </>)}
 
-          {view==="create"&&(<div className="card" style={{maxWidth:640}}>
-            <div className="card-title">Register New Doctor</div>
+          {view==="create"&&(<>
+            <header className="page-header page-header-compact"><div><h1 className="page-title">Add doctor</h1><p className="page-subtitle">Create the doctor account, profile and weekly working hours in one step.</p></div></header>
+            <div className="card" style={{maxWidth:640}}>
+            <h2 className="card-title">Register New Doctor</h2>
             <div className="card-subtitle">Create a doctor account with profile and credentials.</div>
             <form onSubmit={createDoctor}><fieldset disabled={creating||!!createdDoc} style={{border:0,padding:0,margin:0,minWidth:0}}>
-              <div className="form-row"><div className="form-group"><label className="form-label">First name</label><input value={docForm.firstName} onChange={e=>setDocForm({...docForm,firstName:e.target.value})} required/></div><div className="form-group"><label className="form-label">Last name</label><input value={docForm.lastName} onChange={e=>setDocForm({...docForm,lastName:e.target.value})} required/></div></div>
-              <div className="form-group"><label className="form-label">Email</label><input value={docForm.email} onChange={e=>setDocForm({...docForm,email:e.target.value})} type="email" required/></div>
-              <div className="form-group"><label className="form-label">Password</label><input value={docForm.password} onChange={e=>setDocForm({...docForm,password:e.target.value})} type="password" required/></div>
-              <div className="form-row"><div className="form-group"><label className="form-label">Specialisation</label><select value={docForm.specialisationId} onChange={e=>setDocForm({...docForm,specialisationId:e.target.value})} required><option value="">Select...</option>{specs.map(s=><option key={s.id} value={s.id}>{s.name}</option>)}</select></div><div className="form-group"><label className="form-label">Duration (min)</label><input type="number" value={docForm.consultationDurationMin} onChange={e=>setDocForm({...docForm,consultationDurationMin:Number(e.target.value)})}/></div></div>
-              <div className="form-group"><label className="form-label">Qualifications (comma-separated)</label><input value={docForm.qualifications} onChange={e=>setDocForm({...docForm,qualifications:e.target.value})}/></div>
+              <div className="form-row"><div className="form-group"><label className="form-label" htmlFor="doc-first">First name</label><input id="doc-first" autoComplete="off" value={docForm.firstName} onChange={e=>setDocForm({...docForm,firstName:e.target.value})} required/></div><div className="form-group"><label className="form-label" htmlFor="doc-last">Last name</label><input id="doc-last" autoComplete="off" value={docForm.lastName} onChange={e=>setDocForm({...docForm,lastName:e.target.value})} required/></div></div>
+              <div className="form-group"><label className="form-label" htmlFor="doc-email">Email</label><input id="doc-email" autoComplete="off" value={docForm.email} onChange={e=>setDocForm({...docForm,email:e.target.value})} type="email" required/></div>
+              <div className="form-group"><label className="form-label" htmlFor="doc-password">Password</label><input id="doc-password" autoComplete="new-password" value={docForm.password} onChange={e=>setDocForm({...docForm,password:e.target.value})} type="password" required/></div>
+              <div className="form-row"><div className="form-group"><label className="form-label" htmlFor="doc-spec">Specialisation</label><select id="doc-spec" value={docForm.specialisationId} onChange={e=>setDocForm({...docForm,specialisationId:e.target.value})} required><option value="">Select...</option>{specs.map(s=><option key={s.id} value={s.id}>{s.name}</option>)}</select></div><div className="form-group"><label className="form-label" htmlFor="doc-duration">Duration (min)</label><input id="doc-duration" type="number" value={docForm.consultationDurationMin} onChange={e=>setDocForm({...docForm,consultationDurationMin:Number(e.target.value)})}/></div></div>
+              <div className="form-group"><label className="form-label" htmlFor="doc-quals">Qualifications (comma-separated)</label><input id="doc-quals" value={docForm.qualifications} onChange={e=>setDocForm({...docForm,qualifications:e.target.value})}/></div>
               </fieldset>
-              <div className="card-title" style={{marginTop:8}}>Working hours</div>
-              <div className="card-subtitle">Set when this doctor can be booked. You can change this later under Working Hours.</div>
+              <div className="form-section"><h3 className="form-section-title">Working hours</h3>
+              <p className="card-subtitle" style={{marginTop:0}}>Set when this doctor can be booked. You can change this later under Working Hours.</p></div>
               <WorkingHoursEditor days={schedule} dayErrors={scheduleCheck.dayErrors} warnings={scheduleCheck.warnings} disabled={creating} onDayChange={onScheduleChange}/>
               {createdDoc&&<div className="alert alert-error" style={{marginTop:12}} role="status">{createdDoc.name} already exists. Saving again only retries the working hours.</div>}
-              <div className="flex gap-sm" style={{marginTop:14}}>
-                <button className="btn btn-primary" disabled={creating||!scheduleCheck.valid}>{creating?"Saving…":createdDoc?"Retry saving working hours":"Create Doctor"}</button>
+              <div className="form-actions">
+                <button className="btn btn-primary" disabled={creating||!scheduleCheck.valid} aria-busy={creating||undefined}>{creating?"Saving…":createdDoc?"Retry saving working hours":"Create Doctor"}</button>
                 {createdDoc&&<button type="button" className="btn btn-outline" onClick={()=>{setHoursDoctorId(createdDoc.id);resetCreateForm();setMsg("");setView("hours");}}>Set up in Working Hours</button>}
               </div>
             </form>
-          </div>)}
+          </div></>)}
 
-          {view==="hours"&&(<WorkingHoursManager key={hoursDoctorId} doctors={doctors} initialDoctorId={hoursDoctorId||undefined} onSaved={loadDoctors}/>)}
+          {view==="hours"&&(<><header className="page-header page-header-compact"><div><h1 className="page-title">Working hours</h1><p className="page-subtitle">Weekly availability and consultation length for each doctor.</p></div></header><WorkingHoursManager key={hoursDoctorId} doctors={doctors} initialDoctorId={hoursDoctorId||undefined} onSaved={loadDoctors}/></>)}
 
-          {view==="leave"&&(<div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(320px,1fr))",gap:20,alignItems:"start"}}>
+          {view==="leave"&&(<>
+          <header className="page-header page-header-compact"><div><h1 className="page-title">Leave management</h1><p className="page-subtitle">Record time off for a doctor and review their leave history.</p></div></header>
+          <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(320px,1fr))",gap:20,alignItems:"start"}}>
           <div className="card">
-            <div className="card-title">Doctor Leave</div>
+            <h2 className="card-title">Doctor Leave</h2>
             <div className="card-subtitle">Mark a doctor unavailable. Affected appointments will be cancelled and patients notified.</div>
             <form onSubmit={createLeave}>
-              <div className="form-group"><label className="form-label">Doctor</label><select value={leaveForm.doctorId} onChange={e=>setLeaveForm({...leaveForm,doctorId:e.target.value})} required><option value="">Select doctor...</option>{doctors.map(d=><option key={d.id} value={d.id}>Dr. {d.user.firstName} {d.user.lastName}</option>)}</select></div>
-              <div className="form-row"><div className="form-group"><label className="form-label">Start date</label><input type="date" value={leaveForm.startDate} onChange={e=>setLeaveForm({...leaveForm,startDate:e.target.value})} required/></div><div className="form-group"><label className="form-label">End date</label><input type="date" value={leaveForm.endDate} onChange={e=>setLeaveForm({...leaveForm,endDate:e.target.value})} required/></div></div>
-              <div className="form-group"><label className="form-label">Reason (optional)</label><input value={leaveForm.reason} onChange={e=>setLeaveForm({...leaveForm,reason:e.target.value})} placeholder="Personal, conference, etc."/></div>
+              <div className="form-group"><label className="form-label" htmlFor="leave-doctor">Doctor</label><select id="leave-doctor" value={leaveForm.doctorId} onChange={e=>setLeaveForm({...leaveForm,doctorId:e.target.value})} required><option value="">Select doctor...</option>{doctors.map(d=><option key={d.id} value={d.id}>Dr. {d.user.firstName} {d.user.lastName}</option>)}</select></div>
+              <div className="form-row"><div className="form-group"><label className="form-label" htmlFor="leave-start">Start date</label><input id="leave-start" type="date" value={leaveForm.startDate} onChange={e=>setLeaveForm({...leaveForm,startDate:e.target.value})} required/></div><div className="form-group"><label className="form-label">End date</label><input type="date" aria-label="End date" value={leaveForm.endDate} onChange={e=>setLeaveForm({...leaveForm,endDate:e.target.value})} required/></div></div>
+              <div className="form-group"><label className="form-label" htmlFor="leave-reason">Reason (optional)</label><input id="leave-reason" value={leaveForm.reason} onChange={e=>setLeaveForm({...leaveForm,reason:e.target.value})} placeholder="Personal, conference, etc."/></div>
               <button className="btn btn-primary">Create Leave</button>
             </form>
           </div>
           <LeaveHistory doctorId={leaveForm.doctorId} doctorName={leaveDoctor?`Dr. ${leaveDoctor.user.firstName} ${leaveDoctor.user.lastName}`:null} refreshKey={leaveRefresh}/>
-          </div>)}
+          </div></>)}
         </div>
       </div>
     </div>

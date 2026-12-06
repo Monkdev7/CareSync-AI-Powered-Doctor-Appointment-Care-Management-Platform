@@ -27,7 +27,7 @@ function MedicationCard({ med }: { med: PatientMedication }) {
     <div className="card" data-medication={med.id} style={{ minWidth: 0 }}>
       <div className="flex-between" style={{ alignItems: "flex-start", gap: 8 }}>
         <div style={{ minWidth: 0 }}>
-          <div className="card-title" style={{ marginBottom: 2, overflowWrap: "anywhere" }}>{med.name}</div>
+          <h3 className="card-title" style={{ marginBottom: 2, overflowWrap: "anywhere" }}>{med.name}</h3>
           <div className="text-sm" style={{ color: "var(--text-2)" }}>{med.dosage}</div>
         </div>
         <span className={`badge ${badge.className}`}>{badge.label}</span>
@@ -45,10 +45,10 @@ function MedicationCard({ med }: { med: PatientMedication }) {
       <div style={{ marginTop: 10 }}>
         <div className="form-label">Daily schedule <span className="text-muted text-sm">(clinic local time)</span></div>
         {med.scheduleTimes.length > 0 ? (
-          <div className="flex gap-sm" style={{ flexWrap: "wrap" }} aria-label="Daily schedule times">
+          <div className="flex gap-sm" style={{ flexWrap: "wrap" }} role="list" aria-label="Daily schedule times">
             {med.scheduleTimes.map((t) => (
-              <span key={t} className="badge" style={{ background: "var(--bg)", color: "var(--text-2)", border: "1px solid var(--border)", display: "inline-flex", alignItems: "center", gap: 4 }}>
-                <Clock size={10} />{t}
+              <span key={t} className="time-chip" role="listitem">
+                <Clock size={10} aria-hidden="true" />{t}
               </span>
             ))}
           </div>
@@ -58,7 +58,7 @@ function MedicationCard({ med }: { med: PatientMedication }) {
       </div>
 
       {(med.instructions || med.prescription.instructions) && (
-        <div style={{ marginTop: 10, padding: 10, background: "var(--bg)", borderRadius: 6 }}>
+        <div className="info-panel" style={{ marginTop: 10, marginBottom: 0 }}>
           {med.instructions && <p style={{ fontSize: 12, color: "var(--text-2)", marginBottom: med.prescription.instructions ? 6 : 0 }}><strong>How to take:</strong> {med.instructions}</p>}
           {med.prescription.instructions && <p style={{ fontSize: 12, color: "var(--text-2)" }}><strong>Prescription notes:</strong> {med.prescription.instructions}</p>}
         </div>
@@ -86,12 +86,12 @@ export default function MedicationsView({ state, onRetry }: Props) {
   const { phase, list, error } = state;
 
   if (phase === "loading") {
-    return <div className="card" data-testid="medications-loading"><p className="text-muted text-sm">Loading your medications…</p></div>;
+    return <div className="card" data-testid="medications-loading"><p className="loading-inline" role="status"><span className="spinner" aria-hidden="true" />Loading your medications…</p></div>;
   }
 
   if (phase === "error") {
     return (
-      <div className="card" data-testid="medications-error">
+      <div className="card state-error" data-testid="medications-error">
         <div className="alert alert-error" role="status">{error || "Could not load your medications."}</div>
         <button className="btn btn-outline btn-sm" onClick={onRetry}>Try again</button>
       </div>
@@ -120,7 +120,7 @@ export default function MedicationsView({ state, onRetry }: Props) {
         <div className="stat"><div className="stat-label">Completed</div><div className="stat-value">{c.COMPLETED}</div></div>
         {c.INACTIVE > 0 && <div className="stat"><div className="stat-label">Inactive</div><div className="stat-value">{c.INACTIVE}</div></div>}
       </div>
-      <p className="text-muted text-sm mb-md" role="note">{ADHERENCE_NOTE}</p>
+      <p className="alert alert-info" role="note">{ADHERENCE_NOTE}</p>
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(280px,1fr))", gap: 14 }}>
         {meds.map((m) => <MedicationCard key={m.id} med={m} />)}
       </div>

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useAuth } from "../context/AuthContext";
 import { useNavigate, Link } from "react-router-dom";
-import { Activity, Check, Circle } from "lucide-react";
+import { Activity, Brain, Calendar, Check, Circle, Shield } from "lucide-react";
 
 export default function Register() {
   const { register } = useAuth();
@@ -15,22 +15,38 @@ export default function Register() {
   const submit=async(e:React.FormEvent)=>{e.preventDefault();setError("");setLoading(true);try{await register(form);nav("/");}catch(err:any){setError(err.message);}finally{setLoading(false);}};
 
   return (
-    <div className="auth-wrap">
-      <div className="auth-left"><Activity size={28} style={{opacity:.6,marginBottom:16}}/><h1>CareSync</h1><p>Join our healthcare platform to manage appointments and receive AI-powered health insights.</p></div>
-      <div className="auth-right">
-        <div className="auth-form">
-          <h2>Create account</h2>
-          <p className="sub">Register as a patient to get started.</p>
-          {error&&<div className="alert alert-error">{error}</div>}
-          <form onSubmit={submit}>
-            <div className="form-row"><div className="form-group"><label className="form-label">First name</label><input value={form.firstName} onChange={e=>setForm({...form,firstName:e.target.value})} required/></div><div className="form-group"><label className="form-label">Last name</label><input value={form.lastName} onChange={e=>setForm({...form,lastName:e.target.value})} required/></div></div>
-            <div className="form-group"><label className="form-label">Email</label><input value={form.email} onChange={e=>setForm({...form,email:e.target.value})} type="email" placeholder="you@example.com" required/></div>
-            <div className="form-group"><label className="form-label">Password</label><input value={form.password} onChange={e=>setForm({...form,password:e.target.value})} type="password" placeholder="Create password" required/>{pw&&<div style={{marginTop:6,display:"flex",flexWrap:"wrap",gap:"4px 12px"}}>{checks.map((c,i)=><span key={i} style={{fontSize:10,color:c.ok?"var(--success)":"var(--text-3)",display:"flex",alignItems:"center",gap:2}}>{c.ok?<Check size={10}/>:<Circle size={8}/>}{c.l}</span>)}</div>}</div>
-            <button className="btn btn-primary btn-block btn-lg" disabled={loading}>{loading?"Creating...":"Create account"}</button>
-          </form>
-          <p style={{marginTop:20,fontSize:12,color:"var(--text-3)",textAlign:"center"}}>Have an account? <Link to="/login" style={{color:"var(--accent)",fontWeight:600,textDecoration:"none"}}>Sign in</Link></p>
+    <div className="auth-wrap login-page register-page">
+      <aside className="auth-left login-brand" aria-label="About CareSync">
+        <div className="login-deco" aria-hidden="true"><span className="login-ring login-ring-1"/><span className="login-ring login-ring-2"/><span className="login-grid"/></div>
+        <div className="login-brand-inner">
+          <div className="login-logo"><span className="login-logo-mark" aria-hidden="true"><Activity size={20}/></span><span className="login-logo-text">CareSync</span></div>
+          <h1 className="login-headline">Your care, organised from the first visit.</h1>
+          <p className="login-tagline">Join our healthcare platform to manage appointments and receive AI-powered health insights.</p>
+          <ul className="features login-features">
+            <li><span className="login-feature-icon" aria-hidden="true"><Calendar size={16}/></span>Book appointments with available doctors</li>
+            <li><span className="login-feature-icon" aria-hidden="true"><Brain size={16}/></span>AI-assisted visit summaries</li>
+            <li><span className="login-feature-icon" aria-hidden="true"><Shield size={16}/></span>Medication reminders & notifications</li>
+          </ul>
+          <p className="login-audience">Patient accounts only. Doctor accounts are created by your clinic.</p>
         </div>
-      </div>
+      </aside>
+      <main className="auth-right login-panel">
+        <div className="auth-form login-card">
+          <h2>Create your account</h2>
+          <p className="sub">Register as a patient to book and manage your appointments.</p>
+          {error&&<div className="alert alert-error" role="alert">{error}</div>}
+          <form onSubmit={submit}>
+            <div className="form-row"><div className="form-group"><label className="form-label" htmlFor="reg-first">First name</label><input id="reg-first" autoComplete="given-name" value={form.firstName} onChange={e=>setForm({...form,firstName:e.target.value})} required/></div><div className="form-group"><label className="form-label" htmlFor="reg-last">Last name</label><input id="reg-last" autoComplete="family-name" value={form.lastName} onChange={e=>setForm({...form,lastName:e.target.value})} required/></div></div>
+            <div className="form-group"><label className="form-label" htmlFor="reg-email">Email</label><input id="reg-email" autoComplete="email" value={form.email} onChange={e=>setForm({...form,email:e.target.value})} type="email" placeholder="you@example.com" required/></div>
+            <div className="form-group"><label className="form-label" htmlFor="reg-password">Password</label><input id="reg-password" autoComplete="new-password" aria-describedby="reg-password-rules" value={form.password} onChange={e=>setForm({...form,password:e.target.value})} type="password" placeholder="Create a password" required/>
+              <ul className="pw-checks" id="reg-password-rules" aria-label="Password requirements">{checks.map((c,i)=><li key={i} className={c.ok?"ok":""}>{c.ok?<Check size={12} aria-hidden="true"/>:<Circle size={10} aria-hidden="true"/>}{c.l}<span className="sr-only">{c.ok?" (met)":" (not met)"}</span></li>)}</ul>
+            </div>
+            <button className="btn btn-primary btn-block btn-lg login-submit" disabled={loading} aria-busy={loading||undefined}>{loading?<><span className="spinner login-spinner" aria-hidden="true"/>Creating...</>:"Create account"}</button>
+          </form>
+          <div className="login-divider" role="presentation"><span>Already have an account?</span></div>
+          <Link to="/login" className="btn btn-outline btn-block login-register">Sign in</Link>
+        </div>
+      </main>
     </div>
   );
 }

@@ -1,22 +1,34 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useAuth } from "../../context/AuthContext";
 import { api } from "../../api";
 import CalendarConnection from "../../components/CalendarConnection";
 import NotificationsPanel from "../../components/NotificationsPanel";
 import UnreadBadge from "../../components/UnreadBadge";
 import DoctorVisitPanel from "../../components/DoctorVisitPanel";
+import { DoctorNotesView, DoctorPatientsView, DoctorPrescriptionsView, type SectionPhase } from "../../components/DoctorRecordsView";
+import { loadVisitRecords, type VisitRecord } from "../../components/doctorRecords.logic";
 import { LayoutDashboard, Calendar, ClipboardList, FileText, LogOut, ArrowLeft, Activity, Stethoscope, Users, Bell } from "lucide-react";
 
 export default function DoctorDashboard() {
   const { user, token, logout } = useAuth();
-  const [view, setView] = useState<"schedule"|"selected"|"notifications">("schedule");
+  type View = "schedule"|"patients"|"notes"|"prescriptions"|"selected"|"notifications";
+  const [view, setView] = useState<View>("schedule");
+  // Where "Back" from an appointment returns to (the section it was opened from).
+  const [returnTo, setReturnTo] = useState<Exclude<View,"selected">>("schedule");
+  const [apptPhase, setApptPhase] = useState<SectionPhase>("loading");
+  const [records, setRecords] = useState<{phase:SectionPhase;records:VisitRecord[];failed:number;message:string|null}>({phase:"loading",records:[],failed:0,message:null});
+  const recordsRequest = useRef(0);
   const [appointments, setAppointments] = useState<any[]>([]);
   const [selected, setSelected] = useState<any>(null);
   const [preSummary, setPreSummary] = useState<any>(null);
 
   useEffect(()=>{ load(); },[]);
-  const load=async()=>{ const r=await api.get("/api/appointments",token); if(r.data) setAppointments(r.data); };
-  const selectAppt=async(a:any)=>{ setSelected(a);setView("selected");setPreSummary(null); const pre=await api.get(`/api/appointments/${a.id}/pre-summary`,token);if(pre.data)setPreSummary(pre.data); };
+  const load=async()=>{ try { const r=await api.get("/api/appointments",token); if(r.data){ setAppointments(r.data); setApptPhase("loaded"); } else setApptPhase(p=>p==="loaded"?p:"error"); } catch { setApptPhase(p=>p==="loaded"?p:"error"); } };
+  // Visit notes and prescriptions come from each completed appointment's visit note (no list endpoint exists).
+  const loadRecords=async(list:any[])=>{ const mine=++recordsRequest.current; setRecords(r=>({...r,phase:"loading",message:null})); const res=await loadVisitRecords(api,token,list); if(mine!==recordsRequest.current) return; setRecords(res.ok?{phase:"loaded",records:res.records,failed:res.failed,message:null}:{phase:"error",records:[],failed:0,message:res.message}); };
+  useEffect(()=>{ if((view==="notes"||view==="prescriptions")&&apptPhase==="loaded") void loadRecords(appointments); },[view,apptPhase,appointments]);
+  const openSection=(v:Exclude<View,"selected">)=>{ setView(v); setSelected(null); setReturnTo(v); };
+  const selectAppt=async(a:any)=>{ if(view!=="selected") setReturnTo(view as Exclude<View,"selected">); setSelected(a);setView("selected");setPreSummary(null); const pre=await api.get(`/api/appointments/${a.id}/pre-summary`,token);if(pre.data)setPreSummary(pre.data); };
   // The visit note (saved in DoctorVisitPanel) completes the appointment: reflect it here and in the list
   const onVisitCompleted=()=>{ setSelected((s:any)=>s?{...s,status:"COMPLETED"}:s); load(); };
   const initials=user?`${user.firstName[0]}${user.lastName[0]}`:"";
@@ -30,9 +42,9 @@ export default function DoctorDashboard() {
           <div className="sidebar-section">
             <div className="sidebar-section-title">Clinical</div>
             <button className={`sidebar-link ${view==="schedule"?"active":""}`} onClick={()=>{setView("schedule");setSelected(null);}} aria-current={view==="schedule"?"page":undefined}><Calendar size={16}/>Schedule</button>
-            <button className="sidebar-link"><Users size={16}/>Patients</button>
-            <button className="sidebar-link"><FileText size={16}/>Visit Notes</button>
-            <button className="sidebar-link"><ClipboardList size={16}/>Prescriptions</button>
+            <button className={`sidebar-link ${view==="patients"?"active":""}`} onClick={()=>openSection("patients")} aria-current={view==="patients"?"page":undefined}><Users size={16}/>Patients</button>
+            <button className={`sidebar-link ${view==="notes"?"active":""}`} onClick={()=>openSection("notes")} aria-current={view==="notes"?"page":undefined}><FileText size={16}/>Visit Notes</button>
+            <button className={`sidebar-link ${view==="prescriptions"?"active":""}`} onClick={()=>openSection("prescriptions")} aria-current={view==="prescriptions"?"page":undefined}><ClipboardList size={16}/>Prescriptions</button>
             <button className={`sidebar-link ${view==="notifications"?"active":""}`} onClick={()=>{setView("notifications");setSelected(null);}} aria-current={view==="notifications"?"page":undefined}><Bell size={16}/>Notifications</button>
           </div>
         </nav>
@@ -43,33 +55,40 @@ export default function DoctorDashboard() {
       </aside>
 
       <div className="main-area">
-        <header className="topbar"><span className="topbar-title">{view==="schedule"?"Schedule":view==="notifications"?"Notifications":"Patient Appointment"}</span>
+        <header className="topbar"><span className="topbar-title">{view==="schedule"?"Schedule":view==="notifications"?"Notifications":view==="patients"?"Patients":view==="notes"?"Visit Notes":view==="prescriptions"?"Prescriptions":"Patient Appointment"}</span>
           <div className="topbar-right"><button className="btn btn-ghost btn-sm" aria-label="Notifications" style={{position:"relative"}} onClick={()=>{setView("notifications");setSelected(null);}}><Bell size={14}/><UnreadBadge/></button></div>
         </header>
         <div className="content" role="main">
           {view==="schedule"&&(<>
+            <header className="page-header page-header-compact">
+              <div><h1 className="page-title">Schedule</h1><p className="page-subtitle">Your booked consultations. Select an appointment to review the patient and record the visit.</p></div>
+            </header>
             <CalendarConnection />
-            <div className="stats" style={{gridTemplateColumns:"repeat(3,1fr)"}}>
+            <div className="stats stats-3">
               <div className="stat"><div className="stat-label">Today's patients</div><div className="stat-value">{confirmed.length}</div></div>
               <div className="stat"><div className="stat-label">Completed</div><div className="stat-value">{appointments.filter(a=>a.status==="COMPLETED").length}</div></div>
               <div className="stat"><div className="stat-label">Total</div><div className="stat-value">{appointments.length}</div></div>
             </div>
-            <div className="card">
-              <div className="card-title">Appointments</div>
+            <section className="card" aria-labelledby="doc-appts-title">
+              <div className="card-header"><h2 className="card-title" id="doc-appts-title">Appointments</h2>{appointments.length>0&&<span className="text-muted text-sm">{appointments.length} total</span>}</div>
               {appointments.length===0?<div className="empty"><Calendar size={24}/><h3>No appointments</h3><p>No scheduled patients.</p></div>:
-              appointments.map(a=>{const d=new Date(a.slotDate);return <div key={a.id} className="appt-row" onClick={()=>selectAppt(a)}><div className="appt-date"><div className="d">{d.getUTCDate()}</div><div className="m">{d.toLocaleString("en",{month:"short",timeZone:"UTC"})}</div></div><div className="appt-info"><h4>{a.patient?.firstName} {a.patient?.lastName}</h4><p>{a.slotStartTime} – {a.slotEndTime}</p></div><span className={`badge badge-${a.status.toLowerCase()}`}>{a.status}</span></div>;})}
-            </div>
+              appointments.map(a=>{const d=new Date(a.slotDate);return <button type="button" key={a.id} className="appt-row appt-row-button" onClick={()=>selectAppt(a)} aria-label={`Open appointment with ${a.patient?.firstName??""} ${a.patient?.lastName??""}, ${a.slotDate?.split("T")[0]??""} ${a.slotStartTime}, ${a.status}`}><span className="appt-date" aria-hidden="true"><span className="d">{d.getUTCDate()}</span><span className="m">{d.toLocaleString("en",{month:"short",timeZone:"UTC"})}</span></span><span className="appt-info"><span className="appt-title">{a.patient?.firstName} {a.patient?.lastName}</span><span className="appt-meta">{a.slotStartTime} – {a.slotEndTime}</span></span><span className={`badge badge-${a.status.toLowerCase()}`}>{a.status}</span></button>;})}
+            </section>
           </>)}
 
           {view==="selected"&&selected&&(<>
-            <button className="btn btn-ghost btn-sm mb-md" onClick={()=>{setView("schedule");setSelected(null);}}><ArrowLeft size={12}/>Back</button>
-            <div className="grid-2" style={{gridTemplateColumns:"1fr 1fr"}}>
+            <button className="btn btn-ghost btn-sm mb-md" onClick={()=>{setView(returnTo);setSelected(null);}}><ArrowLeft size={12}/>Back to {returnTo==="patients"?"patients":returnTo==="notes"?"visit notes":returnTo==="prescriptions"?"prescriptions":returnTo==="notifications"?"notifications":"schedule"}</button>
+            <header className="page-header page-header-compact">
+              <div><h1 className="page-title">{selected.patient?.firstName} {selected.patient?.lastName}</h1><p className="page-subtitle">{selected.slotDate?.split("T")[0]} · {selected.slotStartTime}{selected.slotEndTime?` – ${selected.slotEndTime}`:""}</p></div>
+              <span className={`badge badge-${String(selected.status).toLowerCase()}`}>{selected.status}</span>
+            </header>
+            <div className="grid-2 grid-2-even">
               <div>
-                <div className="card mb-md">
-                  <div className="card-title">Patient Information</div>
-                  <div className="form-row"><div><div className="form-label">Name</div><span style={{fontSize:12,fontWeight:500}}>{selected.patient?.firstName} {selected.patient?.lastName}</span></div><div><div className="form-label">Time</div><span style={{fontSize:12}}>{selected.slotDate?.split("T")[0]} · {selected.slotStartTime}</span></div></div>
-                  {selected.symptomSubmission&&<div style={{marginTop:12,padding:10,background:"var(--bg)",borderRadius:6}}><div className="form-label">Reported symptoms</div><p style={{fontSize:12,color:"var(--text-2)"}}>{selected.symptomSubmission.symptoms}</p></div>}
-                </div>
+                <section className="card mb-md" aria-labelledby="doc-patient-title">
+                  <h2 className="card-title" id="doc-patient-title">Patient Information</h2>
+                  <dl className="detail-grid"><div><dt>Name</dt><dd>{selected.patient?.firstName} {selected.patient?.lastName}</dd></div><div><dt>Time</dt><dd>{selected.slotDate?.split("T")[0]} · {selected.slotStartTime}</dd></div></dl>
+                  {selected.symptomSubmission&&<div className="info-panel"><div className="form-label">Reported symptoms</div><p style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere"}}>{selected.symptomSubmission.symptoms}</p></div>}
+                </section>
 
                 {preSummary&&!preSummary.isFailure&&preSummary.urgencyLevel&&(
                   <div className="ai-section mb-md"><div className="ai-label"><Activity size={12}/>AI Pre-Visit Summary</div><div className="flex gap-sm mb-sm"><span className={`badge badge-${preSummary.urgencyLevel.toLowerCase()}`}>{preSummary.urgencyLevel}</span></div><p><strong>Chief complaint:</strong> {preSummary.chiefComplaint}</p><p style={{marginTop:4}}><strong>Suggested questions:</strong></p><ul style={{paddingLeft:16,marginTop:4}}>{preSummary.suggestedQuestions?.map((q:string,i:number)=><li key={i} style={{fontSize:11,marginBottom:2}}>{q}</li>)}</ul><p className="ai-disclaimer">AI-generated triage assistance only.</p></div>
@@ -82,9 +101,35 @@ export default function DoctorDashboard() {
             </div>
           </>)}
 
+          {view==="patients"&&(<>
+            <header className="page-header page-header-compact">
+              <div><h1 className="page-title">Patients</h1><p className="page-subtitle">Patients who have booked with you, with their visit history and next appointment.</p></div>
+            </header>
+            <DoctorPatientsView phase={apptPhase} appointments={appointments} onOpen={(a)=>void selectAppt(a)} onRetry={()=>void load()}/>
+          </>)}
+
+          {view==="notes"&&(<>
+            <header className="page-header page-header-compact">
+              <div><h1 className="page-title">Visit Notes</h1><p className="page-subtitle">Notes from your completed appointments. Open a visit to review the full note and its prescriptions.</p></div>
+            </header>
+            {apptPhase==="loaded"
+              ?<DoctorNotesView phase={records.phase} records={records.records} failed={records.failed} message={records.message} onOpen={(a)=>void selectAppt(a)} onRetry={()=>void loadRecords(appointments)}/>
+              :<DoctorNotesView phase={apptPhase} records={[]} failed={0} message="Could not load your appointments." onOpen={()=>{}} onRetry={()=>void load()}/>}
+          </>)}
+
+          {view==="prescriptions"&&(<>
+            <header className="page-header page-header-compact">
+              <div><h1 className="page-title">Prescriptions</h1><p className="page-subtitle">Prescriptions saved through your visit workflow, grouped by patient and visit.</p></div>
+            </header>
+            {apptPhase==="loaded"
+              ?<DoctorPrescriptionsView phase={records.phase} records={records.records} failed={records.failed} message={records.message} onOpen={(a)=>void selectAppt(a)} onRetry={()=>void loadRecords(appointments)}/>
+              :<DoctorPrescriptionsView phase={apptPhase} records={[]} failed={0} message="Could not load your appointments." onOpen={()=>{}} onRetry={()=>void load()}/>}
+          </>)}
+
           {view==="notifications"&&(<>
-            <p style={{fontSize:14,fontWeight:600,marginBottom:4}}>Notifications</p>
-            <p className="text-muted mb-lg" style={{fontSize:12}}>Bookings, cancellations and reschedules for your patients.</p>
+            <header className="page-header page-header-compact">
+              <div><h1 className="page-title">Notifications</h1><p className="page-subtitle">Bookings, cancellations and reschedules for your patients.</p></div>
+            </header>
             <NotificationsPanel/>
           </>)}
         </div>

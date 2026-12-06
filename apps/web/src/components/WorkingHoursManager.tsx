@@ -110,7 +110,7 @@ export default function WorkingHoursManager({ doctors, initialDoctorId, onSaved 
 
   return (
     <div className="card" style={{ maxWidth: 640 }}>
-      <div className="card-title">Working Hours</div>
+      <h2 className="card-title">Working Hours</h2>
       <div className="card-subtitle">Set the weekly schedule and consultation length. Patients can book only inside these hours; existing appointments are not moved.</div>
 
       <div className="form-group">
@@ -123,7 +123,7 @@ export default function WorkingHoursManager({ doctors, initialDoctorId, onSaved 
 
       {notice && <div className={`alert ${notice.type === "success" ? "alert-success" : "alert-error"}`} role="status">{notice.text}</div>}
 
-      {phase === "loading" && <p className="text-muted text-sm">Loading working hours…</p>}
+      {phase === "loading" && <p className="loading-inline" role="status"><span className="spinner" aria-hidden="true" />Loading working hours…</p>}
 
       {phase === "error" && doctorId && <button className="btn btn-outline btn-sm" onClick={() => void load(doctorId)}>Try again</button>}
 
@@ -140,7 +140,7 @@ export default function WorkingHoursManager({ doctors, initialDoctorId, onSaved 
             onDayChange={onDayChange}
             onDurationChange={(v) => { setNotice(null); setDuration(v); }}
           />
-          <div style={{ marginTop: 14 }}>
+          <div className="form-actions">
             <button className="btn btn-primary" onClick={() => void save()} disabled={!dirty || !check.valid || saving}>{saving ? "Saving…" : "Save working hours"}</button>
           </div>
         </>

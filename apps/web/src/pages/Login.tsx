@@ -27,30 +27,35 @@ export default function Login() {
   }
 
   return (
-    <div className="auth-wrap">
-      <div className="auth-left">
-        <Activity size={28} style={{opacity:.6,marginBottom:16}}/>
-        <h1>CareSync</h1>
-        <p>AI-powered healthcare appointment and follow-up management platform.</p>
-        <ul className="features">
-          <li><Shield size={14}/>Secure appointment booking</li>
-          <li><Brain size={14}/>AI-assisted visit summaries</li>
-          <li><Calendar size={14}/>Medication reminders & scheduling</li>
-        </ul>
-      </div>
-      <div className="auth-right">
-        <div className="auth-form">
-          <h2>Sign in</h2>
-          <p className="sub">Enter your credentials to access your account.</p>
-          {error && <div className="alert alert-error">{error}</div>}
-          <form onSubmit={submit}>
-            <div className="form-group"><label className="form-label">Email</label><input value={email} onChange={e=>setEmail(e.target.value)} type="email" placeholder="you@example.com" required/></div>
-            <div className="form-group"><label className="form-label">Password</label><input value={password} onChange={e=>setPassword(e.target.value)} type="password" placeholder="Enter password" required/></div>
-            <button className="btn btn-primary btn-block btn-lg" disabled={loading}>{loading?"Signing in...":"Sign in"}</button>
-          </form>
-          <p style={{marginTop:20,fontSize:12,color:"var(--text-3)",textAlign:"center"}}>No account? <Link to="/register" style={{color:"var(--accent)",fontWeight:600,textDecoration:"none"}}>Register as patient</Link></p>
+    <div className="auth-wrap login-page">
+      <aside className="auth-left login-brand" aria-label="About CareSync">
+        <div className="login-deco" aria-hidden="true"><span className="login-ring login-ring-1"/><span className="login-ring login-ring-2"/><span className="login-grid"/></div>
+        <div className="login-brand-inner">
+          <div className="login-logo"><span className="login-logo-mark" aria-hidden="true"><Activity size={20}/></span><span className="login-logo-text">CareSync</span></div>
+          <h1 className="login-headline">Appointments and follow-up care, in one place.</h1>
+          <p className="login-tagline">AI-powered healthcare appointment and follow-up management platform.</p>
+          <ul className="features login-features">
+            <li><span className="login-feature-icon" aria-hidden="true"><Shield size={16}/></span>Secure appointment booking</li>
+            <li><span className="login-feature-icon" aria-hidden="true"><Brain size={16}/></span>AI-assisted visit summaries</li>
+            <li><span className="login-feature-icon" aria-hidden="true"><Calendar size={16}/></span>Medication reminders & scheduling</li>
+          </ul>
+          <p className="login-audience">For patients, doctors and clinic administrators.</p>
         </div>
-      </div>
+      </aside>
+      <main className="auth-right login-panel">
+        <div className="auth-form login-card">
+          <h2>Welcome back</h2>
+          <p className="sub">Sign in to your CareSync account to continue.</p>
+          {error && <div className="alert alert-error" role="alert">{error}</div>}
+          <form onSubmit={submit}>
+            <div className="form-group"><label className="form-label" htmlFor="login-email">Email</label><input id="login-email" value={email} onChange={e=>setEmail(e.target.value)} type="email" autoComplete="email" placeholder="you@example.com" required/></div>
+            <div className="form-group"><label className="form-label" htmlFor="login-password">Password</label><input id="login-password" value={password} onChange={e=>setPassword(e.target.value)} type="password" autoComplete="current-password" placeholder="Enter your password" required/></div>
+            <button className="btn btn-primary btn-block btn-lg login-submit" disabled={loading} aria-busy={loading||undefined}>{loading?<><span className="spinner login-spinner" aria-hidden="true"/>Signing in...</>:"Sign in"}</button>
+          </form>
+          <div className="login-divider" role="presentation"><span>New to CareSync?</span></div>
+          <Link to="/register" className="btn btn-outline btn-block login-register">Register as patient</Link>
+        </div>
+      </main>
     </div>
   );
 }

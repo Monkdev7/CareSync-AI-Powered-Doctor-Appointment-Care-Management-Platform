@@ -1,5 +1,6 @@
-import { Bell } from "lucide-react";
-import { badgeLabel, deliveryNote, formatDate, isUnread, typeLabel, type AppNotification } from "./notifications.logic";
+import React, { useState } from "react";
+import { Bell, BellRing, CalendarCheck, CalendarClock, CalendarOff, CalendarX, ChevronDown, Pill, type LucideIcon } from "lucide-react";
+import { badgeLabel, deliveryNote, displayTitle, formatDate, isUnread, notificationContent, typeLabel, typeTone, type AppNotification, type BodyBlock } from "./notifications.logic";
 
 export interface NotificationsViewState {
   phase: "loading" | "loaded" | "error";
@@ -21,64 +22,107 @@ interface Props {
   timeZone?: string;
 }
 
-function Item({ n, pending, onMarkRead, timeZone }: { n: AppNotification; pending: boolean; onMarkRead: (id: string) => void; timeZone?: string }) {
-  const unread = isUnread(n);
-  const note = deliveryNote(n);
-  const activate = () => { if (unread && !pending) onMarkRead(n.id); };
-  return (
-    <div
-      className="card"
-      data-notification={n.id}
-      data-unread={unread ? "true" : "false"}
-      role={unread ? "button" : undefined}
-      tabIndex={unread ? 0 : undefined}
-      aria-label={unread ? `Unread: ${n.subject}. Mark as read` : undefined}
-      onClick={activate}
-      onKeyDown={(e) => { if (unread && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); activate(); } }}
-      style={{
-        marginBottom: 10,
-        padding: 14,
-        cursor: unread && !pending ? "pointer" : "default",
-        borderLeft: unread ? "3px solid var(--accent)" : "3px solid transparent",
-        background: unread ? "var(--accent-light)" : "var(--surface)",
-      }}
-    >
-      <div className="flex-between" style={{ alignItems: "flex-start", gap: 8 }}>
-        <div style={{ minWidth: 0 }}>
-          <div className="flex gap-sm" style={{ alignItems: "center", flexWrap: "wrap", marginBottom: 2 }}>
-            {unread && <span className="badge badge-confirmed" aria-hidden="true">New</span>}
-            <span className="text-sm text-muted">{typeLabel(n.type)}</span>
-            <span className="text-sm text-muted">· {formatDate(n.createdAt, timeZone)}</span>
-          </div>
-          <h4 style={{ fontSize: 13, fontWeight: unread ? 600 : 500, color: unread ? "var(--text)" : "var(--text-2)", overflowWrap: "anywhere" }}>{n.subject}</h4>
-        </div>
-        {unread && (
-          <button
-            type="button"
-            className="btn btn-ghost btn-sm"
-            disabled={pending}
-            style={pending ? { opacity: 0.5, cursor: "not-allowed", flexShrink: 0 } : { flexShrink: 0 }}
-            onClick={(e) => { e.stopPropagation(); activate(); }}
-          >
-            {pending ? "Marking…" : "Mark as read"}
-          </button>
-        )}
-      </div>
-      <p style={{ fontSize: 12, color: "var(--text-2)", marginTop: 6, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{n.body}</p>
-      {note && <p className="text-muted text-sm" style={{ marginTop: 6 }}>{note}</p>}
-    </div>
-  );
+const TYPE_ICONS: Record<string, LucideIcon> = {
+  BOOKING_CONFIRMATION: CalendarCheck,
+  APPOINTMENT_REMINDER: BellRing,
+  CANCELLATION: CalendarX,
+  APPOINTMENT_RESCHEDULED: CalendarClock,
+  DOCTOR_LEAVE: CalendarOff,
+  MEDICATION_REMINDER: Pill,
+};
+
+function Details({ blocks }: { blocks: BodyBlock[] }) {
+  const out: React.ReactNode[] = [];
+  let fields: { label: string; value: string }[] = [];
+  const flush = () => {
+    if (fields.length) out.push(<dl key={`f${out.length}`} className="notif-fields">{fields.map((f, i) => <div key={i}><dt>{f.label}</dt><dd>{f.value}</dd></div>)}</dl>);
+    fields = [];
+  };
+  for (const b of blocks) {
+    if (b.kind === "field") { fields.push(b); continue; }
+    flush();
+    out.push(b.kind === "heading"
+      ? <h4 key={`h${out.length}`} className="notif-group">{b.text}</h4>
+      : <p key={`t${out.length}`} className="notif-text">{b.text}</p>);
+  }
+  flush();
+  return <>{out}</>;
 }
 
+function Item({ n, pending, onMarkRead, timeZone }: { n: AppNotification; pending: boolean; onMarkRead: (id: string) => void; timeZone?: string }) {
+  const [open, setOpen] = useState(false);
+  const unread = isUnread(n);
+  const note = deliveryNote(n);
+  const content = notificationContent(n.body);
+  const Icon = TYPE_ICONS[n.type] ?? Bell;
+  const title = displayTitle(n.subject);
+  const detailsId = `notif-details-${n.id}`;
+  const markRead = () => { if (unread && !pending) onMarkRead(n.id); };
+  // Opening an unread notification marks it read, as selecting it did before.
+  const toggle = () => { setOpen((o) => !o); if (!open) markRead(); };
+  return (
+    <li
+      className={`notif-item notif-${typeTone(n.type)}${unread ? " is-unread" : ""}`}
+      data-notification={n.id}
+      data-unread={unread ? "true" : "false"}
+      style={{ borderLeft: unread ? "3px solid var(--accent)" : "3px solid transparent" }}
+    >
+      <div className="notif-main">
+        <span className="notif-icon" aria-hidden="true"><Icon size={16} /></span>
+        <div className="notif-body">
+          <div className="notif-meta">
+            <span className="notif-type">{typeLabel(n.type)}</span>
+            <span aria-hidden="true">·</span>
+            <time dateTime={n.createdAt}>{formatDate(n.createdAt, timeZone)}</time>
+            {unread && <span className="badge badge-confirmed notif-new" aria-hidden="true">New</span>}
+          </div>
+          <h3 className="notif-title" style={{ fontWeight: unread ? 600 : 500 }}>
+            {unread && <span className="sr-only">Unread: </span>}{title}
+          </h3>
+          {content.summary && <p className="notif-preview">{content.summary}</p>}
+          <div className="notif-details" id={detailsId} hidden={!open}>
+            <Details blocks={content.blocks} />
+          </div>
+          {note && <p className="notif-delivery">{note}</p>}
+          <div className="notif-actions">
+            <button type="button" className="btn btn-ghost btn-sm notif-toggle" aria-expanded={open} aria-controls={detailsId} onClick={toggle}>
+              <ChevronDown size={14} aria-hidden="true" className="notif-chevron" />{open ? "Hide details" : "Show details"}
+            </button>
+            {unread && (
+              <button type="button" className="btn btn-outline btn-sm" disabled={pending} onClick={markRead}>
+                {pending ? "Marking…" : "Mark as read"}
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    </li>
+  );
+}
 /** Presentational notifications list: every state, no data fetching. */
 export default function NotificationsView({ state, onMarkRead, onLoadMore, onRetry, timeZone }: Props) {
   const { phase, items, hasMore, loadingMore, pending, notice } = state;
 
-  if (phase === "loading") return <div className="card" data-testid="notifications-loading"><p className="text-muted text-sm">Loading notifications…</p></div>;
+  if (phase === "loading") {
+    return (
+      <div className="notif-center" data-testid="notifications-loading" aria-busy="true">
+        <p className="loading-inline" role="status"><span className="spinner" aria-hidden="true" />Loading notifications…</p>
+        <ul className="notif-list" aria-hidden="true">
+          {[0, 1, 2].map((i) => (
+            <li key={i} className="notif-item notif-skeleton">
+              <div className="notif-main"><span className="notif-icon skel" /><div className="notif-body"><div className="skel" style={{ width: "38%", height: 10, marginBottom: 8 }} /><div className="skel" style={{ width: "70%", height: 13, marginBottom: 8 }} /><div className="skel" style={{ width: "90%", height: 10 }} /></div></div>
+            </li>
+          ))}
+        </ul>
+      </div>
+    );
+  }
 
   if (phase === "error") {
     return (
-      <div className="card" data-testid="notifications-error">
+      <div className="card notif-state" data-testid="notifications-error">
+        <span className="notif-state-icon is-error" aria-hidden="true"><Bell size={20} /></span>
+        <h3>Notifications could not be loaded</h3>
         <div className="alert alert-error" role="status">{notice?.text || "Could not load notifications."}</div>
         <button className="btn btn-outline btn-sm" onClick={onRetry}>Try again</button>
       </div>
@@ -87,21 +131,28 @@ export default function NotificationsView({ state, onMarkRead, onLoadMore, onRet
 
   if (items.length === 0) {
     return (
-      <div className="card" data-testid="notifications-empty">
-        <div className="empty"><Bell size={24} /><h3>No notifications</h3><p>Updates about your appointments and reminders will appear here.</p></div>
+      <div className="card notif-state" data-testid="notifications-empty">
+        <span className="notif-state-icon" aria-hidden="true"><Bell size={20} /></span>
+        <h3>No notifications</h3>
+        <p>Updates about your appointments and reminders will appear here.</p>
       </div>
     );
   }
 
   const unreadCount = items.filter(isUnread).length;
   return (
-    <div data-testid="notifications-list">
+    <div className="notif-center" data-testid="notifications-list">
       {notice && <div className={`alert ${notice.type === "success" ? "alert-success" : "alert-error"}`} role="status">{notice.text}</div>}
-      <p className="text-muted text-sm mb-md">{unreadCount === 0 ? "All shown notifications are read." : `${unreadCount} unread shown. Select a notification to mark it as read.`}</p>
-      {items.map((n) => <Item key={n.id} n={n} pending={pending.includes(n.id)} onMarkRead={onMarkRead} timeZone={timeZone} />)}
+      <div className="notif-toolbar">
+        <p className="list-meta" aria-live="polite">{unreadCount === 0 ? "All shown notifications are read." : `${unreadCount} unread shown. Open a notification or use Mark as read.`}</p>
+        {unreadCount > 0 && <span className="badge badge-info">{unreadCount} new</span>}
+      </div>
+      <ul className="notif-list" aria-label="Notifications">
+        {items.map((n) => <Item key={n.id} n={n} pending={pending.includes(n.id)} onMarkRead={onMarkRead} timeZone={timeZone} />)}
+      </ul>
       {hasMore && (
-        <div style={{ textAlign: "center", marginTop: 6 }}>
-          <button className="btn btn-outline btn-sm" onClick={onLoadMore} disabled={loadingMore} style={loadingMore ? { opacity: 0.5, cursor: "not-allowed" } : undefined}>
+        <div className="notif-more">
+          <button className="btn btn-outline btn-sm" onClick={onLoadMore} disabled={loadingMore} aria-busy={loadingMore || undefined}>
             {loadingMore ? "Loading…" : "Load more"}
           </button>
         </div>

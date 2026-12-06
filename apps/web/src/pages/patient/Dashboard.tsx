@@ -149,15 +149,17 @@ export default function PatientDashboard() {
 
           {/* MEDICATIONS */}
           {view==="medications"&&(<>
-            <p style={{fontSize:14,fontWeight:600,marginBottom:4}}>Medications</p>
-            <p className="text-muted mb-lg" style={{fontSize:12}}>Your prescriptions and medication schedule.</p>
+            <header className="page-header page-header-compact">
+              <div><h1 className="page-title">Medications</h1><p className="page-subtitle">Your prescriptions and medication schedule.</p></div>
+            </header>
             <MedicationsList />
           </>)}
 
           {/* NOTIFICATIONS */}
           {view==="notifications"&&(<>
-            <p style={{fontSize:14,fontWeight:600,marginBottom:4}}>Notifications</p>
-            <p className="text-muted mb-lg" style={{fontSize:12}}>Stay updated on your healthcare activity.</p>
+            <header className="page-header page-header-compact">
+              <div><h1 className="page-title">Notifications</h1><p className="page-subtitle">Stay updated on your healthcare activity.</p></div>
+            </header>
             <NotificationsPanel/>
           </>)}
         </div>

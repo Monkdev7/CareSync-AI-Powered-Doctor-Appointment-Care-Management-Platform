@@ -201,3 +201,64 @@ export function formatDate(iso: string, timeZone?: string): string {
 
 /** Neutral note about email delivery, only when it failed. Never shown as read state. */
 export const deliveryNote = (n: AppNotification): string | null => (n.status === "FAILED" ? "Email not delivered" : null);
+
+// ─── In-app presentation of email-style bodies ──────────────────────────────
+// Notification bodies are the plain-text emails from the API templates
+// (greeting, intro, "Label: value" lines, a "Reference: <id>" line, an app
+// link and an automated signature after "--"). The notification centre shows
+// the meaningful part only. Nothing is rewritten or invented: lines are either
+// kept as written or left out.
+
+export type NotificationTone = "success" | "info" | "warning" | "danger" | "neutral";
+
+const TYPE_TONES: Record<string, NotificationTone> = {
+  BOOKING_CONFIRMATION: "success",
+  APPOINTMENT_REMINDER: "info",
+  CANCELLATION: "danger",
+  APPOINTMENT_RESCHEDULED: "warning",
+  DOCTOR_LEAVE: "danger",
+  MEDICATION_REMINDER: "info",
+};
+export const typeTone = (type: string): NotificationTone => TYPE_TONES[type] ?? "neutral";
+
+/** A detail line such as "Doctor: Dr. Sarah Smith", or a group heading such as "New appointment:". */
+export type BodyBlock =
+  | { kind: "text"; text: string }
+  | { kind: "field"; label: string; value: string }
+  | { kind: "heading"; text: string };
+
+export interface NotificationContent {
+  /** First meaningful sentence(s), for the collapsed preview. */
+  summary: string;
+  /** Everything meaningful, in order, for the expanded view. */
+  blocks: BodyBlock[];
+}
+
+const GREETING = /^(hello|hi|dear)\b[^.!?]*,\s*$/i;
+const URL = /\bhttps?:\/\/\S+/i;
+const REFERENCE = /^reference\s*:/i;
+const SIGNATURE = /^--\s*$/;
+const FIELD = /^([A-Z][A-Za-z ]{1,40}):\s+(.+)$/;
+const HEADING = /^([A-Z][A-Za-z ]{1,40}):$/;
+
+/** Parses a notification body into a preview sentence and structured details. */
+export function notificationContent(body: string): NotificationContent {
+  const blocks: BodyBlock[] = [];
+  for (const raw of String(body ?? "").split(/\r?\n/)) {
+    const line = raw.trim();
+    if (SIGNATURE.test(line)) break; // automated signature and everything after it
+    if (!line || GREETING.test(line) || REFERENCE.test(line) || URL.test(line)) continue;
+    const field = FIELD.exec(line);
+    const heading = HEADING.exec(line);
+    if (heading) blocks.push({ kind: "heading", text: heading[1] });
+    else if (field) blocks.push({ kind: "field", label: field[1], value: field[2] });
+    else blocks.push({ kind: "text", text: line });
+  }
+  const firstText = blocks.find((b) => b.kind === "text") as { text: string } | undefined;
+  const firstField = blocks.find((b) => b.kind === "field") as { label: string; value: string } | undefined;
+  const summary = firstText?.text ?? (firstField ? `${firstField.label}: ${firstField.value}` : "");
+  return { summary, blocks };
+}
+
+/** Subject without the "CareSync — " product prefix used in email subjects. */
+export const displayTitle = (subject: string): string => subject.replace(/^CareSync\s*[—–-]\s*/u, "").trim() || subject;

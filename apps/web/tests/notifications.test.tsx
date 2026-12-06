@@ -21,6 +21,7 @@ import {
   createKeyedGuard,
   createUnreadEvents,
   deliveryNote,
+  displayTitle,
   formatDate,
   isUnread,
   listUrl,
@@ -28,6 +29,7 @@ import {
   loadUnreadCount,
   markRead,
   mergePage,
+  notificationContent,
   parseNotification,
   readUrl,
   replaceItem,
@@ -238,7 +240,10 @@ function testRendering() {
   assert(unread.includes("border-left:3px solid var(--accent)") && read.includes("border-left:3px solid transparent"), "7. Unread items have an accent border; read items do not");
   assert(unread.includes("font-weight:600") && read.includes("font-weight:500"), "8. Unread subjects are bold; read ones are not");
   assert(unread.includes(">Mark as read<") && !read.includes("Mark as read"), "9. Only unread items have a Mark as read control");
-  assert(unread.includes('role="button"') && unread.includes('tabindex="0"') && !read.includes('role="button"'), "10. Unread items are clickable and keyboard-focusable; read items are not");
+  // Redesign: the whole card is no longer a button (that nested the controls inside a button).
+  // Each item has a native expand/collapse button instead; opening an unread item marks it read.
+  assert(/<button[^>]*aria-expanded="false"[^>]*aria-controls="notif-details-n-1"/.test(unread) && /<button[^>]*aria-expanded="false"[^>]*aria-controls="notif-details-n-2"/.test(read) && !html.includes('role="button"'), "10. Every item has an accessible expand/collapse button and no nested interactive card");
+  assert(/id="notif-details-n-1" hidden=""/.test(unread), "10b. Details are collapsed by default");
   assert(unread.includes("Subject 1") && unread.includes("Body 1") && unread.includes("Booking confirmed") && unread.includes("2 Dec 2026, 07:59"), "11. Subject, full body, type and date are shown");
   assert(read.includes("Medication reminder") && read.includes("Email not delivered"), "12. A failed email shows the neutral delivery note");
   const text = html.replace(/<[^>]+>/g, " ").toLowerCase();
@@ -257,6 +262,26 @@ function testRendering() {
   assert(!render({ items, hasMore: false }).includes("Load more"), "19. No Load more after a short page");
   assert(/<button[^>]*disabled=""[^>]*>Loading…<\/button>/.test(render({ items, hasMore: true, loadingMore: true })), "20. Load more is disabled while loading");
   assert(render({ items }).includes("1 unread shown") && render({ items: [items[1]] }).includes("All shown notifications are read"), "21. A summary of unread items on screen (no invented total)");
+
+  // Email-style bodies are shown as a notification, not as the raw email.
+  const ID = "3f1c2b9e-1111-4222-8333-944455556666";
+  const email = [
+    "Hello Pat Patient,", "", "Your appointment with Dr. Sarah Smith has been confirmed.", "",
+    "Date: Monday, 7 December 2026", "Time: 09:00 to 09:30 (Asia/Kolkata, clinic local time)", "Doctor: Dr. Sarah Smith",
+    `Reference: ${ID}`, "", "View your appointments in CareSync: http://localhost:5173", "", "--",
+    "This is an automated message from CareSync. Please do not reply to this email.",
+  ].join("\n");
+  const content = notificationContent(email);
+  assert(content.summary === "Your appointment with Dr. Sarah Smith has been confirmed.", "22. The preview is the first meaningful sentence");
+  const flat = JSON.stringify(content.blocks);
+  assert(!flat.includes(ID) && !flat.includes("localhost") && !flat.includes("Hello Pat") && !flat.includes("automated message"), "23. Greeting, reference id, app link and signature are left out");
+  assert(content.blocks.some((b) => b.kind === "field" && b.label === "Doctor" && b.value === "Dr. Sarah Smith") && flat.includes("09:00 to 09:30") && flat.includes("Monday, 7 December 2026"), "24. Doctor, date and time are kept");
+  const moved = notificationContent(["Hello,", "Your appointment has moved to a new time.", "Previous appointment:", "  Date: Monday, 7 December 2026", "  Time: 09:00 to 09:30", "New appointment:", "  Date: Tuesday, 8 December 2026", "  Time: 10:00 to 10:30"].join("\n"));
+  assert(moved.blocks.filter((b) => b.kind === "heading").length === 2 && moved.blocks.filter((b) => b.kind === "field").length === 4, "25. Rescheduled previous and new times stay grouped");
+  assert(notificationContent("You have a medication reminder due now.").summary === "You have a medication reminder due now.", "26. Plain bodies are shown as they are");
+  assert(displayTitle("CareSync — Medication Reminder") === "Medication Reminder" && displayTitle("Appointment confirmed: Mon 7 Dec 2026, 09:00") === "Appointment confirmed: Mon 7 Dec 2026, 09:00", "27. Titles drop only the product prefix");
+  const rich = itemOf(render({ items: [note(9, { body: email })] }), "n-9");
+  assert(rich.includes('class="notif-preview">Your appointment with Dr. Sarah Smith has been confirmed.</p>') && !rich.includes(ID) && !rich.includes("localhost") && rich.includes("<dt>Doctor</dt><dd>Dr. Sarah Smith</dd>"), "28. The card shows the preview and structured details without raw email noise");
 }
 
 function testIntegration() {
@@ -272,7 +297,8 @@ function testIntegration() {
   assert(patient.includes('{id:"notifications",icon:Bell,label:"Notifications"}'), "3. The patient Notifications navigation is preserved");
   assert(/refreshAfterChange=async\(id:string\)=>\{ unreadEvents\.emit\(\);/.test(patient), "4. After cancelling or rescheduling, the patient unread count is refreshed");
 
-  assert(doctor.includes('useState<"schedule"|"selected"|"notifications">'), "5. The doctor dashboard has a notifications view");
+  // The view union now also lists the Patients / Visit Notes / Prescriptions sections.
+  assert(/type View = [^;]*"notifications"/.test(doctor) && doctor.includes("useState<View>"), "5. The doctor dashboard has a notifications view");
   assert(/sidebar-link \$\{view==="notifications"\?"active":""\}`\} onClick=\{\(\)=>\{setView\("notifications"\)/.test(doctor), "6. The doctor sidebar has a Notifications item");
   assert(doctor.includes("<Bell size={14}/><UnreadBadge/>") && doctor.includes('className="topbar-right"'), "7. The doctor header has a bell with the unread badge");
   assert(doctor.includes('{view==="notifications"&&(<>') && doctor.includes("<NotificationsPanel/>"), "8. The doctor notifications view renders the shared panel");

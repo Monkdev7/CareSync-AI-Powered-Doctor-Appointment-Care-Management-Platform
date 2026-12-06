@@ -24,14 +24,14 @@ export default function LeaveHistoryView({ state, onRetry, timeZone }: Props) {
 
   return (
     <div className="card" data-testid="leave-history">
-      <div className="card-title">{doctorName ? `Leave history: ${doctorName}` : "Leave history"}</div>
+      <h2 className="card-title">{doctorName ? `Leave history: ${doctorName}` : "Leave history"}</h2>
 
       {!doctorName && <p className="text-muted text-sm">Select a doctor to see their leave periods.</p>}
 
-      {doctorName && phase === "loading" && <p className="text-muted text-sm">Loading leave records…</p>}
+      {doctorName && phase === "loading" && <p className="loading-inline" role="status"><span className="spinner" aria-hidden="true" />Loading leave records…</p>}
 
       {doctorName && phase === "error" && (
-        <div>
+        <div className="state-error">
           <div className="alert alert-error" role="status">{error || "Could not load leave records."}</div>
           <button className="btn btn-outline btn-sm" onClick={onRetry}>Retry</button>
         </div>
@@ -47,17 +47,17 @@ export default function LeaveHistoryView({ state, onRetry, timeZone }: Props) {
 
       {doctorName && phase === "loaded" && leaves.length > 0 && (
         <>
-          <p className="text-muted text-sm mb-md">Newest first. Dates are inclusive calendar days; status is based on {formatDay(today)}.</p>
+          <p className="list-meta">Newest first. Dates are inclusive calendar days; status is based on {formatDay(today)}.</p>
           {leaves.map((l) => {
             const status = leaveStatus(l, today);
             const badge = STATUS_BADGES[status];
             const days = leaveDays(l);
             const range = l.startDate === l.endDate ? formatDay(l.startDate) : `${formatDay(l.startDate)} – ${formatDay(l.endDate)}`;
             return (
-              <div key={l.id} data-leave={l.id} data-status={status} style={{ padding: "10px 0", borderBottom: "1px solid var(--border)", opacity: status === "PAST" ? 0.75 : 1 }}>
+              <div key={l.id} className="leave-item" data-leave={l.id} data-status={status} style={{ opacity: status === "PAST" ? 0.75 : 1 }}>
                 <div className="flex-between" style={{ gap: 8, alignItems: "flex-start" }}>
                   <div style={{ minWidth: 0 }}>
-                    <div style={{ fontSize: 13, fontWeight: 600 }}>{range}</div>
+                    <div className="cell-strong" style={{ fontSize: "var(--fs-base)" }}>{range}</div>
                     <div className="text-muted text-sm">{days} day{days === 1 ? "" : "s"}{l.createdAt ? ` · created ${formatCreated(l.createdAt, timeZone)}` : ""}</div>
                   </div>
                   <span className={`badge ${badge.className}`}>{badge.label}</span>
