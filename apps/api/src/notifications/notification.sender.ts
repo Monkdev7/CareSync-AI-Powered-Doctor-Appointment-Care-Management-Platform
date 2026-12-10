@@ -15,6 +15,13 @@ import {
 export type NotificationScope = Prisma.NotificationWhereInput;
 
 /**
+ * Deterministic email idempotency key for a notification: every delivery
+ * attempt of the same notification uses the same key. (Resend keeps keys for
+ * 24 hours; this is retry protection, not permanent deduplication.)
+ */
+export const notificationIdempotencyKey = (notificationId: string) => `caresync-notification-${notificationId}`;
+
+/**
  * Process pending notifications (outbox sender).
  *
  * Algorithm (per ARCHITECTURE_REVISED.md):
@@ -85,6 +92,8 @@ export async function processPendingNotifications(scope?: NotificationScope): Pr
         to: notification.user.email,
         subject: notification.subject,
         body: notification.body,
+        // Same key on every retry of this notification (providers may deduplicate with it)
+        idempotencyKey: notificationIdempotencyKey(notification.id),
       });
 
       await prisma.notification.update({

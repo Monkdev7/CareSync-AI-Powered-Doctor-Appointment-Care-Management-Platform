@@ -13,6 +13,7 @@ import { calendarRoutes } from "./calendar/calendar.routes.js";
 import { medicationRoutes } from "./medications/medication.routes.js";
 import { startJobs } from "./jobs/index.js";
 import { resolveLLMConfig } from "./llm/llm.service.js";
+import { shouldStartInProcessJobs } from "./jobs/schedule-mode.js";
 
 const env = loadEnv();
 
@@ -59,9 +60,12 @@ async function start() {
     await app.listen({ port: env.PORT, host: "0.0.0.0" });
     console.log(`🏥 Healthcare API running on port ${env.PORT}`);
 
-    // Start background jobs in production
-    if (env.NODE_ENV === "production") {
+    // Start background jobs in production, unless an external scheduler runs
+    // them (BACKGROUND_JOBS_MODE=external; see jobs/run-once.ts)
+    if (shouldStartInProcessJobs(env)) {
       startJobs(30_000);
+    } else if (env.NODE_ENV === "production") {
+      console.log("[jobs] BACKGROUND_JOBS_MODE=external: in-process job timers not started");
     }
   } catch (err) {
     app.log.error(err);

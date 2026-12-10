@@ -97,7 +97,20 @@ const envSchema = z.object({
   JWT_EXPIRES_IN: z.string().default("24h"),
   BCRYPT_ROUNDS: z.coerce.number().default(12),
 
-  // Email (SMTP, provider-independent)
+  // Email: EMAIL_PROVIDER selects "mock", "smtp", "resend" or "gmail" (unset keeps the
+  // legacy rule: SMTP when SMTP_HOST is set). See notifications/email.sender.ts.
+  EMAIL_PROVIDER: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .pipe(z.enum(["mock", "smtp", "resend", "gmail"], { errorMap: () => ({ message: "EMAIL_PROVIDER must be one of: mock, smtp, resend, gmail" }) }))
+    .optional(),
+  RESEND_API_KEY: z.string().optional(),
+  // Gmail API sender: one dedicated account, scope gmail.send only. Not the
+  // per-user Google Calendar OAuth (GOOGLE_* variables), which stays separate.
+  GMAIL_CLIENT_ID: z.string().optional(),
+  GMAIL_CLIENT_SECRET: z.string().optional(),
+  GMAIL_REFRESH_TOKEN: z.string().optional(),
   ...smtpShape,
 
   // LLM: "mock" (development default) or "openai". Other values are rejected;
@@ -116,6 +129,15 @@ const envSchema = z.object({
   SLOT_HOLD_DURATION_MINUTES: z.coerce.number().default(5),
   DEFAULT_CONSULTATION_DURATION_MIN: z.coerce.number().default(30),
 
+  // Background jobs: "in-process" (default, API timers in production) or
+  // "external" (no API timers; a scheduler runs `jobs:run-once`)
+  BACKGROUND_JOBS_MODE: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .pipe(z.enum(["in-process", "external"], { errorMap: () => ({ message: 'BACKGROUND_JOBS_MODE must be "in-process" or "external"' }) }))
+    .optional(),
+
   // Notifications
   // Clinic time zone label shown in emails (IANA name). Invalid values fall back
   // to Asia/Kolkata at use time instead of failing startup.
@@ -123,6 +145,25 @@ const envSchema = z.object({
   NOTIFICATION_MAX_RETRIES: z.coerce.number().default(3),
   APPOINTMENT_REMINDER_HOURS_BEFORE: z.coerce.number().default(24),
 }).superRefine(validateSmtpAuth).superRefine(validateGoogleConfig).superRefine((env, ctx) => {
+  // Messages name the variables only; secret values are never included.
+  if (env.EMAIL_PROVIDER === "resend" && !env.RESEND_API_KEY?.trim()) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["RESEND_API_KEY"], message: 'RESEND_API_KEY is required when EMAIL_PROVIDER is "resend"' });
+  }
+  if (env.EMAIL_PROVIDER === "gmail") {
+    for (const name of ["GMAIL_CLIENT_ID", "GMAIL_CLIENT_SECRET", "GMAIL_REFRESH_TOKEN"] as const) {
+      if (!env[name]?.trim()) ctx.addIssue({ code: z.ZodIssueCode.custom, path: [name], message: `${name} is required when EMAIL_PROVIDER is "gmail"` });
+    }
+    const addr = /<([^>]+)>\s*$/.exec(env.EMAIL_FROM)?.[1] ?? env.EMAIL_FROM;
+    if (!/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(addr.trim())) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["EMAIL_FROM"], message: 'EMAIL_FROM must be a valid email address when EMAIL_PROVIDER is "gmail"' });
+    }
+  }
+  if (env.EMAIL_PROVIDER === "smtp" && !env.SMTP_HOST?.trim()) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["SMTP_HOST"], message: 'SMTP_HOST is required when EMAIL_PROVIDER is "smtp"' });
+  }
+  if (env.EMAIL_PROVIDER === "mock" && env.NODE_ENV === "production") {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["EMAIL_PROVIDER"], message: 'EMAIL_PROVIDER=mock is not allowed in production' });
+  }
   if (env.LLM_PROVIDER === "openai" && !env.LLM_API_KEY?.trim()) {
     ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["LLM_API_KEY"], message: 'LLM_API_KEY is required when LLM_PROVIDER is "openai"' });
   }

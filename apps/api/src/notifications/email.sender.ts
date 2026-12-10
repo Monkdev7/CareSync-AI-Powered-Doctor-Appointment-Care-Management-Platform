@@ -1,14 +1,18 @@
 import { parseSmtpConfig } from "../config/env.js";
 import { NodemailerSender } from "./nodemailer.sender.js";
+import { ResendSender } from "./resend.sender.js";
+import { GmailSender } from "./gmail.sender.js";
 
 /**
  * Email delivery abstraction.
- * Real SMTP delivery (Nodemailer) is used when SMTP_HOST is configured.
+ * Providers: Resend (HTTPS API), Nodemailer SMTP, or a mock (see resolveEmailSender).
  */
 export interface EmailPayload {
   to: string;
   subject: string;
   body: string;
+  /** Stable per-notification key; providers that support it use it to avoid duplicate sends on retry. */
+  idempotencyKey?: string;
 }
 
 export interface EmailSender {
@@ -38,7 +42,10 @@ export class UnavailableEmailSender implements EmailSender {
   }
 }
 
-export type EmailSenderKind = "mock" | "smtp" | "unavailable";
+export type EmailSenderKind = "mock" | "smtp" | "resend" | "gmail" | "unavailable";
+
+export const EMAIL_PROVIDERS = ["mock", "smtp", "resend", "gmail"] as const;
+export type EmailProvider = (typeof EMAIL_PROVIDERS)[number];
 
 interface Logger {
   warn(message: string): void;
@@ -48,11 +55,19 @@ interface Logger {
 /**
  * Choose the email sender for an environment (pure apart from logging).
  *
- * - NODE_ENV=test                      -> mock (tests inject fakes via setEmailSender)
- * - invalid SMTP configuration         -> unavailable
- * - SMTP_HOST configured               -> Nodemailer SMTP
- * - no SMTP_HOST, production           -> unavailable (never a silent mock)
- * - no SMTP_HOST, development/other    -> mock, with a warning
+ * - NODE_ENV=test                         -> mock (tests inject fakes via setEmailSender)
+ * - EMAIL_PROVIDER=resend                 -> Resend HTTPS API; needs RESEND_API_KEY and EMAIL_FROM
+ * - EMAIL_PROVIDER=gmail                  -> Gmail API over HTTPS (one app-wide sender account);
+ *                                            needs GMAIL_CLIENT_ID, GMAIL_CLIENT_SECRET,
+ *                                            GMAIL_REFRESH_TOKEN and a valid EMAIL_FROM
+ * - EMAIL_PROVIDER=smtp                   -> Nodemailer SMTP; needs a valid SMTP configuration
+ * - EMAIL_PROVIDER=mock                   -> mock outside production; refused in production
+ * - EMAIL_PROVIDER unset (legacy)         -> SMTP when SMTP_HOST is set; otherwise mock in
+ *                                            development and unavailable in production
+ * - unknown EMAIL_PROVIDER value          -> unavailable
+ * A misconfigured provider is "unavailable" (send() always rejects, so nothing
+ * is marked SENT and notifications stay pending): never a silent fallback to
+ * another provider or to the mock.
  *
  * It never throws and never exits the process, so unrelated API functionality
  * keeps working when email is misconfigured.
@@ -65,28 +80,59 @@ export function resolveEmailSender(
   if (nodeEnv === "test") {
     return { sender: new MockEmailSender(), kind: "mock" };
   }
+  const unavailable = (reason: string) => {
+    log.error(`[email] ${reason}. Notifications will not be delivered (they stay pending) until it is fixed.`);
+    return { sender: new UnavailableEmailSender(reason), kind: "unavailable" as const };
+  };
+
+  const provider = env.EMAIL_PROVIDER?.trim().toLowerCase();
+  if (provider && !(EMAIL_PROVIDERS as readonly string[]).includes(provider)) {
+    return unavailable(`unsupported EMAIL_PROVIDER "${provider}" (supported: ${EMAIL_PROVIDERS.join(", ")})`);
+  }
+
+  if (provider === "resend") {
+    const apiKey = env.RESEND_API_KEY?.trim();
+    const from = env.EMAIL_FROM?.trim();
+    if (!apiKey) return unavailable("EMAIL_PROVIDER is resend but RESEND_API_KEY is not set");
+    if (!from) return unavailable("EMAIL_PROVIDER is resend but EMAIL_FROM is not set");
+    return { sender: new ResendSender({ apiKey, from }), kind: "resend" };
+  }
+
+  if (provider === "gmail") {
+    const clientId = env.GMAIL_CLIENT_ID?.trim();
+    const clientSecret = env.GMAIL_CLIENT_SECRET?.trim();
+    const refreshToken = env.GMAIL_REFRESH_TOKEN?.trim();
+    const from = env.EMAIL_FROM?.trim();
+    const missing = [!clientId && "GMAIL_CLIENT_ID", !clientSecret && "GMAIL_CLIENT_SECRET", !refreshToken && "GMAIL_REFRESH_TOKEN", !from && "EMAIL_FROM"].filter(Boolean);
+    if (missing.length) return unavailable(`EMAIL_PROVIDER is gmail but ${missing.join(", ")} ${missing.length === 1 ? "is" : "are"} not set`);
+    try {
+      return { sender: new GmailSender({ clientId: clientId!, clientSecret: clientSecret!, refreshToken: refreshToken!, from: from! }), kind: "gmail" };
+    } catch (e) {
+      return unavailable(`invalid Gmail sender configuration (${(e as Error).message})`);
+    }
+  }
+
+  if (provider === "mock") {
+    if (nodeEnv === "production") return unavailable("EMAIL_PROVIDER=mock is not allowed in production");
+    return { sender: new MockEmailSender(), kind: "mock" };
+  }
 
   const smtp = parseSmtpConfig(env);
   if (!smtp.ok) {
-    const reason = `invalid SMTP configuration (${smtp.errors.join("; ")})`;
-    log.error(`[email] ${reason}. Notifications will not be delivered until it is fixed.`);
-    return { sender: new UnavailableEmailSender(reason), kind: "unavailable" };
+    return unavailable(`invalid SMTP configuration (${smtp.errors.join("; ")})`);
   }
-
   if (smtp.config) {
     return { sender: new NodemailerSender(smtp.config), kind: "smtp" };
   }
-
-  if (nodeEnv === "production") {
-    const reason = "SMTP_HOST is not configured";
-    log.error(`[email] ${reason}. Notifications will not be delivered (they stay pending) until SMTP is configured.`);
-    return { sender: new UnavailableEmailSender(reason), kind: "unavailable" };
+  if (provider === "smtp") {
+    return unavailable("EMAIL_PROVIDER is smtp but SMTP_HOST is not configured");
   }
-
+  if (nodeEnv === "production") {
+    return unavailable("SMTP_HOST is not configured");
+  }
   log.warn("[email] SMTP_HOST is not configured; using the mock email sender (no real emails are sent).");
   return { sender: new MockEmailSender(), kind: "mock" };
 }
-
 let sender: EmailSender | null = null;
 
 export function getEmailSender(): EmailSender {
