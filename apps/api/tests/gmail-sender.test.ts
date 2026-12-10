@@ -35,9 +35,9 @@ const rows = new Map<string, Row>();
 };
 
 const CLIENT_ID = "1234-sender.apps.googleusercontent.com";
-const SECRET = "GOCSPX-client-SECRET-never-logged";
-const REFRESH = "1//refresh-TOKEN-never-logged";
-const ACCESS = "ya29.access-TOKEN-never-logged";
+const SECRET = "fake-client-secret-never-logged";
+const REFRESH = "fake-refresh-token-never-logged";
+const ACCESS = "fake-access-token-never-logged";
 const BODY_SECRET = "Symptoms: chest pain (private)";
 const FROM = "caresync.notifications@gmail.com";
 
