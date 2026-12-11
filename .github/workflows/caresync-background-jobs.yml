@@ -1,0 +1,164 @@
+# CareSync background jobs: one cycle of the existing one-shot runner
+# (apps/api/src/jobs/run-once.ts) every 10 minutes, on a GitHub-hosted runner.
+#
+# The cycle (slot-hold expiry, appointment reminders, medication reminders,
+# notification delivery, Google Calendar sync) is implemented in the API; this
+# workflow only builds it and runs `jobs:run-once`. A failed job makes the
+# runner exit non-zero, which fails this workflow run.
+#
+# The Render API service must run with BACKGROUND_JOBS_MODE=external so its
+# in-process timers never run alongside this schedule.
+#
+# Repository secrets (Settings -> Secrets and variables -> Actions -> Secrets):
+#   CARESYNC_DATABASE_URL                  Render EXTERNAL PostgreSQL URL with ?sslmode=require
+#   CARESYNC_JWT_SECRET                    same value as the API service (required by env validation)
+#   CARESYNC_FRONTEND_URL                  public web URL used for links in emails
+#   CARESYNC_EMAIL_FROM                    Gmail sender address (or verified Send-As alias)
+#   CARESYNC_GMAIL_CLIENT_ID               Gmail sender OAuth client (gmail.send only)
+#   CARESYNC_GMAIL_CLIENT_SECRET
+#   CARESYNC_GMAIL_REFRESH_TOKEN
+#   CARESYNC_GOOGLE_CLIENT_ID              Google Calendar OAuth client (same values as the API)
+#   CARESYNC_GOOGLE_CLIENT_SECRET
+#   CARESYNC_GOOGLE_REDIRECT_URI
+#   CARESYNC_CALENDAR_TOKEN_ENCRYPTION_KEY
+# Activation gate (Settings -> Secrets and variables -> Actions -> Variables):
+#   CARESYNC_JOBS_ENABLED                  set to true ONLY after the Render API runs with
+#                                          BACKGROUND_JOBS_MODE=external; any other value
+#                                          (or unset) skips every run, scheduled or manual.
+# LLM: not configured on purpose. The runner validates the environment with
+# loadEnv(), where LLM_PROVIDER defaults to "mock", and none of its jobs import
+# or call the LLM, so no provider or API key is needed here.
+# Optional repository variables (Settings -> ... -> Variables):
+#   CARESYNC_CLINIC_TIME_ZONE              default Asia/Kolkata
+#   CARESYNC_APPOINTMENT_REMINDER_HOURS_BEFORE  default 24
+
+name: CareSync background jobs
+
+on:
+  schedule:
+    # Times are UTC. Every 10 minutes at :07, :17, ... :57, avoiding the busy
+    # top of the hour. India (IST) is UTC+5:30, so each run appears 5 h 30 min
+    # later in IST and its minute shifts by 30 (e.g. 03:07 UTC = 08:37 IST,
+    # 03:37 UTC = 09:07 IST); the ten-minute cadence is unchanged. Nothing runs
+    # until the CARESYNC_JOBS_ENABLED gate below is set.
+    - cron: "7,17,27,37,47,57 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: caresync-background-jobs
+  # Never cancel a running cycle mid-delivery; a new run waits instead.
+  cancel-in-progress: false
+
+jobs:
+  run-once:
+    name: Run one background-job cycle
+    # Runs only when BOTH hold (otherwise the job is skipped, for scheduled and
+    # manual runs alike):
+    # - the activation gate: repository variable CARESYNC_JOBS_ENABLED is
+    #   exactly 'true'. Leave it unset until the Render API is running the
+    #   version that honours BACKGROUND_JOBS_MODE=external and has that setting;
+    # - the default branch (scheduled runs always use it; manual runs from
+    #   other branches are skipped).
+    if: vars.CARESYNC_JOBS_ENABLED == 'true' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Secrets are not set for the whole job: each step gets only what it needs,
+    # so checkout, Node setup, install and build see no application secrets.
+    steps:
+      - name: Check required secrets
+        shell: bash
+        # Only presence flags ("true"/"false") reach this step, never the values.
+        env:
+          HAS_CARESYNC_DATABASE_URL: ${{ secrets.CARESYNC_DATABASE_URL != '' }}
+          HAS_CARESYNC_JWT_SECRET: ${{ secrets.CARESYNC_JWT_SECRET != '' }}
+          HAS_CARESYNC_FRONTEND_URL: ${{ secrets.CARESYNC_FRONTEND_URL != '' }}
+          HAS_CARESYNC_EMAIL_FROM: ${{ secrets.CARESYNC_EMAIL_FROM != '' }}
+          HAS_CARESYNC_GMAIL_CLIENT_ID: ${{ secrets.CARESYNC_GMAIL_CLIENT_ID != '' }}
+          HAS_CARESYNC_GMAIL_CLIENT_SECRET: ${{ secrets.CARESYNC_GMAIL_CLIENT_SECRET != '' }}
+          HAS_CARESYNC_GMAIL_REFRESH_TOKEN: ${{ secrets.CARESYNC_GMAIL_REFRESH_TOKEN != '' }}
+          HAS_CARESYNC_GOOGLE_CLIENT_ID: ${{ secrets.CARESYNC_GOOGLE_CLIENT_ID != '' }}
+          HAS_CARESYNC_GOOGLE_CLIENT_SECRET: ${{ secrets.CARESYNC_GOOGLE_CLIENT_SECRET != '' }}
+          HAS_CARESYNC_GOOGLE_REDIRECT_URI: ${{ secrets.CARESYNC_GOOGLE_REDIRECT_URI != '' }}
+          HAS_CARESYNC_CALENDAR_TOKEN_ENCRYPTION_KEY: ${{ secrets.CARESYNC_CALENDAR_TOKEN_ENCRYPTION_KEY != '' }}
+        run: |
+          set -euo pipefail
+          missing=()
+          for name in CARESYNC_DATABASE_URL CARESYNC_JWT_SECRET CARESYNC_FRONTEND_URL CARESYNC_EMAIL_FROM \
+                      CARESYNC_GMAIL_CLIENT_ID CARESYNC_GMAIL_CLIENT_SECRET CARESYNC_GMAIL_REFRESH_TOKEN \
+                      CARESYNC_GOOGLE_CLIENT_ID CARESYNC_GOOGLE_CLIENT_SECRET CARESYNC_GOOGLE_REDIRECT_URI \
+                      CARESYNC_CALENDAR_TOKEN_ENCRYPTION_KEY; do
+            flag="HAS_${name}"
+            if [ "${!flag:-false}" != "true" ]; then missing+=("${name}"); fi
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::Missing repository secrets: ${missing[*]}"
+            exit 1
+          fi
+          echo "All required secrets are set."
+
+      - name: Check database URL (external host, TLS)
+        shell: bash
+        env:
+          DATABASE_URL: ${{ secrets.CARESYNC_DATABASE_URL }}
+        run: |
+          set -euo pipefail
+          # Prints only pass/fail messages, never the URL.
+          node -e '
+            let u;
+            try { u = new URL(process.env.DATABASE_URL); } catch { console.log("::error::CARESYNC_DATABASE_URL is not a valid URL"); process.exit(1); }
+            if (!/^postgres(ql)?:$/.test(u.protocol)) { console.log("::error::CARESYNC_DATABASE_URL must be a postgresql:// URL"); process.exit(1); }
+            if (!u.hostname.includes(".")) { console.log("::error::CARESYNC_DATABASE_URL looks like a Render INTERNAL URL; use the external URL"); process.exit(1); }
+            const ssl = u.searchParams.get("sslmode");
+            if (!["require", "verify-ca", "verify-full"].includes(ssl ?? "")) { console.log("::error::CARESYNC_DATABASE_URL must include sslmode=require"); process.exit(1); }
+            console.log("Database URL: external host with TLS.");
+          '
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Enable pnpm (Corepack)
+        run: |
+          corepack enable
+          pnpm --version
+
+      - name: Install dependencies
+        # Dev dependencies (TypeScript, Prisma CLI) are needed to build. (NODE_ENV is
+        # only set on the run step now; --prod=false keeps the install explicit.)
+        run: pnpm install --frozen-lockfile --prod=false
+
+      - name: Generate Prisma client
+        run: pnpm --filter @healthcare/api exec prisma generate
+
+      - name: Build API
+        run: pnpm --filter @healthcare/api build
+
+      - name: Run background jobs once
+        # The only step with the runtime configuration and secrets.
+        # Exit status of the runner is the step's status (non-zero on any failed job).
+        env:
+          NODE_ENV: production
+          BACKGROUND_JOBS_MODE: external
+          EMAIL_PROVIDER: gmail
+          DATABASE_URL: ${{ secrets.CARESYNC_DATABASE_URL }}
+          JWT_SECRET: ${{ secrets.CARESYNC_JWT_SECRET }}
+          FRONTEND_URL: ${{ secrets.CARESYNC_FRONTEND_URL }}
+          EMAIL_FROM: ${{ secrets.CARESYNC_EMAIL_FROM }}
+          GMAIL_CLIENT_ID: ${{ secrets.CARESYNC_GMAIL_CLIENT_ID }}
+          GMAIL_CLIENT_SECRET: ${{ secrets.CARESYNC_GMAIL_CLIENT_SECRET }}
+          GMAIL_REFRESH_TOKEN: ${{ secrets.CARESYNC_GMAIL_REFRESH_TOKEN }}
+          GOOGLE_CLIENT_ID: ${{ secrets.CARESYNC_GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.CARESYNC_GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REDIRECT_URI: ${{ secrets.CARESYNC_GOOGLE_REDIRECT_URI }}
+          CALENDAR_TOKEN_ENCRYPTION_KEY: ${{ secrets.CARESYNC_CALENDAR_TOKEN_ENCRYPTION_KEY }}
+          CLINIC_TIME_ZONE: ${{ vars.CARESYNC_CLINIC_TIME_ZONE || 'Asia/Kolkata' }}
+          APPOINTMENT_REMINDER_HOURS_BEFORE: ${{ vars.CARESYNC_APPOINTMENT_REMINDER_HOURS_BEFORE || '24' }}
+        run: pnpm --filter @healthcare/api jobs:run-once
