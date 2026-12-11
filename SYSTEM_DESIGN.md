@@ -1,60 +1,68 @@
-# System Design — Healthcare Appointment Platform
+# CareSync System Design
 
-## Double-Booking Prevention
+## 1. Double-booking prevention
 
-The system uses a two-layer defense against simultaneous booking of the same doctor slot.
+Every operation that claims a doctor's time runs in one transaction that first takes a per-doctor advisory lock:
 
-**Layer 1 — Application-level availability check:** Before creating a slot hold, the service queries existing CONFIRMED appointments and active SlotHolds for the requested doctor/date/time. If the slot is occupied, the request is rejected immediately with HTTP 409.
+```sql
+SELECT pg_advisory_xact_lock(72410001, hashtext(<doctorProfileId>))
+```
 
-**Layer 2 — PostgreSQL partial unique index:** A database-level constraint `CREATE UNIQUE INDEX "unique_confirmed_appointment" ON "Appointment" ("doctorProfileId", "slotDate", "slotStartTime") WHERE "status" = 'CONFIRMED'` guarantees that at most one CONFIRMED appointment exists per doctor/date/time combination. If two concurrent transactions pass the application check simultaneously, PostgreSQL rejects the second INSERT at commit time. This constraint is the authoritative last line of defense — it cannot be bypassed by application bugs or race conditions.
+The lock (`lockDoctorSlots`, `apps/api/src/availability/availability.service.ts`) is held until commit or rollback. Hold creation, confirmation, rescheduling and leave creation all take it, so requests for one doctor run one at a time while other doctors are unaffected.
 
-The partial index only covers CONFIRMED rows, so CANCELLED appointments do not permanently block slots. A new booking can reuse a previously cancelled slot.
+Under the lock, availability is checked by time range, not by start time. A candidate slot conflicts with a CONFIRMED appointment or an unexpired hold when:
 
-## Slot Hold Mechanism
+```
+existingStart < candidateEnd AND existingEnd > candidateStart
+```
 
-When a patient selects a slot, a `SlotHold` record is created with a 5-minute expiry (`expiresAt = NOW() + 5 min`). The SlotHold table has a unique constraint on `(doctorProfileId, slotDate, slotStartTime)`, preventing two patients from holding the same slot simultaneously.
+So after a duration change, a 30-minute booking at 09:00 still blocks a new 20-minute slot at 09:20. The slot must also be on the doctor's current grid (working hours, duration, no leave).
 
-**Confirmation flow:** The patient fills in symptoms, then confirms. The confirmation transaction atomically: (1) DELETEs the hold using `WHERE id = $holdId AND patientId = $userId AND expiresAt > NOW() RETURNING ...`, (2) creates the Appointment with status CONFIRMED, (3) creates SymptomSubmission, CalendarEvent, and Notification records.
+As a second guard, the partial unique index `unique_confirmed_appointment` on `Appointment (doctorProfileId, slotDate, slotStartTime) WHERE status = 'CONFIRMED'` rejects two confirmed appointments with the same start time. It does not cover overlapping ranges with different start times; there is no database exclusion constraint, so overlap safety depends on the advisory lock and the range check. Cancelled appointments leave the index, so their slots can be rebooked.
 
-If the DELETE returns zero rows (hold expired, already consumed, or belongs to another patient), the transaction aborts with HTTP 409. The patient must select a new slot.
+Lock order is the same everywhere: the doctor lock first, then row locks (`SELECT ... FOR UPDATE` on appointments). Rescheduling therefore takes the doctor lock before locking the appointment row, which avoids deadlocks with leave creation.
 
-**Expiry handling:** A background job periodically deletes holds where `expiresAt < NOW()`. However, correctness does not depend on the cleanup job — the availability service filters out expired holds by checking `expiresAt > NOW()` at query time. The DELETE-with-expiry-check in the confirmation transaction ensures an expired hold can never produce an appointment.
+## 2. Doctor leave conflict handling
 
-**Concurrency race conditions:**
-- Two patients hold the same slot → DB unique constraint resolves (one wins, one gets 409).
-- Hold expires during confirmation → atomic DELETE returns 0 rows → confirmation aborted.
-- Cleanup job runs during confirmation → DELETE-with-RETURNING is atomic; if cleanup already removed the hold, confirmation fails safely.
+`POST /api/doctors/:doctorId/leave` (admin only) runs one transaction:
 
-## Doctor Leave Conflict Handling
+1. Take the doctor's advisory lock.
+2. Reject with 409 if the new date range overlaps an existing leave for that doctor.
+3. Insert the `DoctorLeave` row.
+4. Lock the doctor's CONFIRMED appointments in the range with `FOR UPDATE`, re-read them, and set them to CANCELLED with reason `Doctor leave: <leaveId>`. Rows cancelled concurrently no longer match and are skipped.
+5. Insert one PENDING `DOCTOR_LEAVE` notification per affected patient.
+6. Queue calendar removal: events with a Google id become `PENDING_DELETE`, events never created become `DELETED`.
+7. Delete every slot hold for the doctor in the leave period.
 
-When an admin creates a doctor leave period, the system executes a single database transaction that:
+Because bookings take the same lock, none can slip in between the leave check and the cancellations. Availability returns no slots on leave dates, and confirmation re-checks leave.
 
-1. Validates the date range and checks for overlapping leave periods (rejects with 409 if overlap exists).
-2. Creates the `DoctorLeave` record.
-3. Finds all CONFIRMED appointments for the doctor within the leave date range.
-4. Updates those appointments to status CANCELLED with reason `"Doctor leave: {leaveId}"`.
-5. Creates PENDING notification records for each affected patient.
-6. Marks associated CalendarEvent records as FAILED (for deletion on next sync).
-7. Deletes any active SlotHolds within the leave date range.
+## 3. Slot hold mechanism
 
-All operations happen atomically — if any step fails, the entire transaction rolls back. No patient is left with a confirmed appointment during a leave period.
+`POST /api/appointments/hold` creates a `SlotHold` that expires after `SLOT_HOLD_DURATION_MINUTES` (default 5). Under the doctor lock it checks the grid and overlap, deletes any expired hold with the same start time, and inserts the hold. A unique key on `(doctorProfileId, slotDate, slotStartTime)` backs this up.
 
-The availability service checks DoctorLeave when generating slots: if the requested date falls within any leave period, zero slots are returned. This prevents new bookings during leave.
+`POST /api/appointments/confirm` reads the hold's doctor, takes that doctor's lock, and consumes the hold with:
 
-## Notification Failure Handling
+```sql
+DELETE FROM "SlotHold" WHERE id = $1 AND "patientId" = $2 AND "expiresAt" > NOW() RETURNING ...
+```
 
-Notifications use a transactional outbox pattern. Notification rows are created inside the same database transaction as the business operation (booking confirmation, leave cancellation). Once the transaction commits, the notification record is durable regardless of process crashes.
+Zero rows means the hold expired, was used, or belongs to someone else (409 `HOLD_EXPIRED`). The transaction then re-checks overlap and leave, and inserts the appointment, symptom submission, two calendar events (patient and doctor) and two booking notifications.
 
-A background sender job processes notifications:
-- Picks up rows with status PENDING (attempts=0) or FAILED (with backoff elapsed, attempts < maxAttempts).
-- Attempts email delivery via the EmailSender abstraction (Nodemailer in production, mock in tests).
-- On success: updates status to SENT, records `sentAt` timestamp.
-- On failure: increments `attempts`, sets `lastAttemptAt`, records `errorMessage`, keeps status as FAILED.
+Expired holds never block anything because every check filters on `expiresAt > NOW()`. The `slot-hold-expiry` job only removes old rows.
 
-**Exponential backoff:** Retry delay = `2^attempts × 60 seconds` (2 min, 4 min, 8 min). A notification is only retried once the backoff period has elapsed.
+Rescheduling consumes a hold for the new slot the same way, revalidates it, updates the appointment in place and records an `AppointmentReschedule` row.
 
-**Dead letter:** After `maxAttempts` (default 3) is reached, the notification stays FAILED permanently for admin review. It is never reprocessed.
+## 4. Notification failure handling
 
-**Idempotency:** The sender only processes PENDING/FAILED notifications that haven't exceeded their retry budget. Already-SENT notifications are never touched. The system is safe for repeated job execution.
+Notifications use an outbox: each business transaction inserts PENDING `Notification` rows, so a notification exists only if its operation committed. No email is sent inside a transaction.
 
-**Email failure isolation:** Email delivery failures never corrupt or roll back business transactions. The appointment/leave operation commits successfully regardless of email infrastructure status.
+The `notification-sender` job (`processPendingNotifications`) takes up to 50 rows that are PENDING with no attempts, or FAILED with fewer than 3 attempts whose backoff has passed. The backoff is `2^attempts × 60 s`: a retry 2 minutes after the first failure and 4 minutes after the second.
+
+- Success: status SENT, `sentAt`, `attempts` and `lastAttemptAt` are set. SENT rows are never picked up again.
+- Failure: status FAILED, `attempts` incremented, `lastAttemptAt` and `errorMessage` stored. After the third failed attempt the row stays FAILED permanently.
+
+Every attempt for one notification uses the key `caresync-notification-<id>`. Resend receives it as an `Idempotency-Key` header; Gmail messages carry it in `Message-ID` and `X-CareSync-Notification-ID`. Before sending a queued appointment reminder, the sender checks that the appointment is still CONFIRMED in the same slot and discards the reminder if not.
+
+There is no admin screen or API for failed notifications; permanently failed rows can only be inspected in the database.
+
+With `BACKGROUND_JOBS_MODE=in-process` (production default) the API runs the jobs every 30 seconds. With `external` it starts no timers, and the GitHub Actions workflow runs `jobs:run-once` every 10 minutes once enabled. Only one mode may run against a database.
