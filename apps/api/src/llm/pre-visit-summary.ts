@@ -1,21 +1,10 @@
-import { z } from "zod";
 import { prisma } from "../db.js";
 import { getLLMProvider } from "./llm.service.js";
 import { PRE_VISIT_SYSTEM, buildPreVisitPrompt } from "./prompts.js";
+import { PreVisitSummarySchema } from "./summary-schemas.js";
 
-const normalise = (q: string) => q.trim().toLowerCase().replace(/\s+/g, " ");
-
-/**
- * Expected structured output from the LLM for pre-visit summaries.
- */
-export const PreVisitSummarySchema = z.object({
-  urgencyLevel: z.enum(["LOW", "MEDIUM", "HIGH"]),
-  chiefComplaint: z.string().trim().min(5).max(500),
-  suggestedQuestions: z
-    .array(z.string().trim().min(5).max(300))
-    .length(3)
-    .refine((qs) => new Set(qs.map(normalise)).size === 3, { message: "suggestedQuestions must be 3 different questions" }),
-});
+/** Expected structured output from the LLM for pre-visit summaries (defined in summary-schemas.ts). */
+export { PreVisitSummarySchema };
 
 type Fields = {
   urgencyLevel?: "LOW" | "MEDIUM" | "HIGH" | null;
@@ -100,7 +89,7 @@ export async function generatePreVisitSummary(appointmentId: string, options: Pr
   try {
     const provider = getLLMProvider();
     providerName = provider.name;
-    const response = await provider.generate(prompt, { system: PRE_VISIT_SYSTEM, task: "pre_visit", temperature: 0.2, maxTokens: 500 });
+    const response = await provider.generate(prompt, { system: PRE_VISIT_SYSTEM, task: "pre_visit", temperature: 0.2, maxTokens: 500, patientId: symptomSubmission.patientId });
     let json: unknown;
     try {
       json = JSON.parse(response.content);

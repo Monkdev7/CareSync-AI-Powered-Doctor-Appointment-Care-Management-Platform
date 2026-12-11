@@ -1,13 +1,10 @@
-import { z } from "zod";
 import { prisma } from "../db.js";
 import { getLLMProvider } from "./llm.service.js";
 import { POST_VISIT_SYSTEM, buildPostVisitPrompt } from "./prompts.js";
+import { PostVisitSummarySchema } from "./summary-schemas.js";
 
-export const PostVisitSummarySchema = z.object({
-  patientExplanation: z.string().trim().min(10).max(1000),
-  medicationSchedule: z.string().trim().min(5).max(500),
-  followUpSteps: z.string().trim().min(5).max(500),
-});
+/** Expected structured output from the LLM for post-visit summaries (defined in summary-schemas.ts). */
+export { PostVisitSummarySchema };
 type SummaryFields = {
   patientExplanation: string | null;
   medicationSchedule: string | null;
@@ -61,7 +58,7 @@ export async function generatePostVisitSummary(visitNoteId: string, options: Pos
 
     const visitNote = await prisma.visitNote.findUnique({
       where: { id: visitNoteId },
-      include: { prescriptions: { include: { medications: true } } },
+      include: { prescriptions: { include: { medications: true } }, appointment: { select: { patientId: true } } },
     });
     if (!visitNote) return; // nothing to summarise (and no row may reference a missing note)
 
@@ -83,7 +80,7 @@ export async function generatePostVisitSummary(visitNoteId: string, options: Pos
       // Configuration errors (unsupported provider, missing key) are recorded as failures too
       const provider = getLLMProvider();
       providerName = provider.name;
-      const response = await provider.generate(prompt, { system: POST_VISIT_SYSTEM, task: "post_visit", temperature: 0.3, maxTokens: 800 });
+      const response = await provider.generate(prompt, { system: POST_VISIT_SYSTEM, task: "post_visit", temperature: 0.3, maxTokens: 800, patientId: visitNote.appointment?.patientId });
       let json: unknown;
       try {
         json = JSON.parse(response.content);

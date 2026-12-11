@@ -113,14 +113,20 @@ const envSchema = z.object({
   GMAIL_REFRESH_TOKEN: z.string().optional(),
   ...smtpShape,
 
-  // LLM: "mock" (development default) or "openai". Other values are rejected;
-  // see llm/llm.service.ts resolveLLMConfig for the full rules (production must
-  // set LLM_PROVIDER explicitly; "openai" needs LLM_API_KEY).
-  LLM_PROVIDER: z.enum(["openai", "mock"], { errorMap: () => ({ message: 'LLM_PROVIDER must be "openai" or "mock"' }) }).default("mock"),
+  // LLM: "mock" (development default), "openai" or "gemini". Other values are
+  // rejected; see llm/llm.service.ts resolveLLMConfig for the full rules (production
+  // must set LLM_PROVIDER explicitly; "openai" needs LLM_API_KEY; "gemini" needs
+  // GEMINI_API_KEY, GEMINI_SYNTHETIC_DATA_ONLY=true and GEMINI_ALLOWED_PATIENT_IDS).
+  LLM_PROVIDER: z.enum(["openai", "mock", "gemini"], { errorMap: () => ({ message: 'LLM_PROVIDER must be "openai", "gemini" or "mock"' }) }).default("mock"),
   LLM_MODEL: z.string().default("gpt-4o-mini"),
   LLM_API_KEY: z.string().optional(),
   LLM_TIMEOUT_MS: z.coerce.number().default(30000),
   LLM_MAX_RETRIES: z.coerce.number().int().min(0).max(5).default(2),
+  // Gemini (synthetic test data only; UUID and model checks in resolveLLMConfig)
+  GEMINI_API_KEY: z.string().optional(),
+  GEMINI_MODEL: z.string().default("gemini-3.1-flash-lite"),
+  GEMINI_SYNTHETIC_DATA_ONLY: z.string().default("false"),
+  GEMINI_ALLOWED_PATIENT_IDS: z.string().optional(),
 
   // Google Calendar: optional, but all four are required once any is set (see google-config.ts)
   ...googleShape,
@@ -166,6 +172,17 @@ const envSchema = z.object({
   }
   if (env.LLM_PROVIDER === "openai" && !env.LLM_API_KEY?.trim()) {
     ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["LLM_API_KEY"], message: 'LLM_API_KEY is required when LLM_PROVIDER is "openai"' });
+  }
+  if (env.LLM_PROVIDER === "gemini") {
+    if (!env.GEMINI_API_KEY?.trim()) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["GEMINI_API_KEY"], message: 'GEMINI_API_KEY is required when LLM_PROVIDER is "gemini"' });
+    }
+    if (env.GEMINI_SYNTHETIC_DATA_ONLY.trim().toLowerCase() !== "true") {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["GEMINI_SYNTHETIC_DATA_ONLY"], message: 'GEMINI_SYNTHETIC_DATA_ONLY must be "true" when LLM_PROVIDER is "gemini" (synthetic test data only)' });
+    }
+    if (!env.GEMINI_ALLOWED_PATIENT_IDS?.trim()) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["GEMINI_ALLOWED_PATIENT_IDS"], message: 'GEMINI_ALLOWED_PATIENT_IDS is required when LLM_PROVIDER is "gemini"' });
+    }
   }
 });
 

@@ -1,6 +1,6 @@
 /**
  * Abstract LLM provider interface.
- * Concrete implementations: OpenAI and Mock (see llm.service.ts for selection).
+ * Concrete implementations: OpenAI, Gemini and Mock (see llm.service.ts for selection).
  */
 export type LLMTask = "pre_visit" | "post_visit";
 
@@ -11,6 +11,11 @@ export interface LLMOptions {
   system?: string;
   /** Which workflow is calling (used by the mock provider; informational otherwise). */
   task?: LLMTask;
+  /**
+   * Patient whose data the prompt contains. Providers that may only receive
+   * synthetic data (Gemini) refuse the request unless this id is allowlisted.
+   */
+  patientId?: string | null;
 }
 export interface LLMResponse {
   content: string;
@@ -26,7 +31,16 @@ export interface LLMProvider {
  * Provider failure with a safe, non-sensitive message (status code / error type
  * only: never the API key, the prompt or patient content).
  */
-export type LLMErrorKind = "auth" | "rate_limit" | "server" | "timeout" | "network" | "bad_response" | "client";
+export type LLMErrorKind =
+  | "auth"
+  | "rate_limit"
+  | "server"
+  | "timeout"
+  | "network"
+  | "bad_response"
+  | "client"
+  /** Refused locally before any request (synthetic-data-only guard). Never retried. */
+  | "privacy_blocked";
 export class LLMProviderError extends Error {
   constructor(
     public readonly kind: LLMErrorKind,
