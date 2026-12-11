@@ -44,7 +44,7 @@ apps/web  (React 19 + Vite SPA)
    v
 apps/api  (Fastify + TypeScript)
    |-- routes -> services -> Prisma --> PostgreSQL
-   |-- LLM provider (mock | OpenAI) for pre/post-visit summaries
+   |-- LLM provider (mock | OpenAI | Gemini) for pre/post-visit summaries
    '-- background jobs (in-process timers, or the one-shot runner)
           |-- slot-hold expiry
           |-- appointment and medication reminders
@@ -186,6 +186,7 @@ The API reads `apps/api/.env` in development; in production, set variables on th
 | `BCRYPT_ROUNDS` | `12` | |
 | `EMAIL_PROVIDER`, `EMAIL_FROM`, `RESEND_API_KEY`, `GMAIL_*`, `SMTP_*` | | See [Email providers](#email-providers) |
 | `LLM_PROVIDER`, `LLM_MODEL`, `LLM_API_KEY`, `LLM_TIMEOUT_MS`, `LLM_MAX_RETRIES` | | See [LLM summaries](#llm-summaries) |
+| `GEMINI_API_KEY`, `GEMINI_MODEL`, `GEMINI_SYNTHETIC_DATA_ONLY`, `GEMINI_ALLOWED_PATIENT_IDS` | `GEMINI_MODEL=gemini-3.1-flash-lite`, `GEMINI_SYNTHETIC_DATA_ONLY=false` | Gemini only; synthetic test data only. See [Gemini](#gemini-synthetic-data-only) |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI`, `CALENDAR_TOKEN_ENCRYPTION_KEY` | | See [Google Calendar](#google-calendar). All four or none |
 | `SLOT_HOLD_DURATION_MINUTES` | `5` | |
 | `BACKGROUND_JOBS_MODE` | `in-process` | `in-process` or `external`; see [Background jobs](#background-jobs) |
@@ -259,7 +260,7 @@ Both system prompts include these data rules:
 `buildPreVisitPrompt` and `buildPostVisitPrompt` build the user message from the stored data: symptoms, duration, severity and notes, or doctor notes, diagnosis and medications. The data is JSON-encoded inside the `<untrusted_data>` block. `<` and `>` are escaped (`\u003c`, `\u003e`), so patient text cannot close the block or open a fake one.
 
 ### Output shapes and validation
-The model must return JSON. With OpenAI, the request also sets `response_format: { type: "json_object" }`. The response is parsed with `JSON.parse` and validated with Zod before anything is stored.
+The model must return JSON. With OpenAI, the request also sets `response_format: { type: "json_object" }`. With Gemini, it sets `responseMimeType: "application/json"` and a `responseJsonSchema` that mirrors the Zod schema, and the Gemini provider already rejects output that fails the Zod schema. In every case the response is parsed with `JSON.parse` and validated with Zod before anything is stored.
 
 ```json
 // Pre-visit (PreVisitSummarySchema)
@@ -274,10 +275,26 @@ The model must return JSON. With OpenAI, the request also sets `response_format:
 ```
 
 ### Provider selection and retries
-- `LLM_PROVIDER=mock` (development default) or `openai`. In production `LLM_PROVIDER` must be set explicitly, and the API refuses to start otherwise. `openai` also needs `LLM_API_KEY`. Running `mock` in production logs a warning.
+- `LLM_PROVIDER=mock` (development default), `openai` or `gemini`. In production `LLM_PROVIDER` must be set explicitly, and the API refuses to start otherwise. `openai` also needs `LLM_API_KEY`; `gemini` needs the settings in [Gemini](#gemini-synthetic-data-only). Running `mock` in production logs a warning.
 - OpenAI calls `https://api.openai.com/v1/chat/completions` with `LLM_MODEL` (default `gpt-4o-mini`). Temperature is 0.2 for pre-visit and 0.3 for post-visit.
+- Gemini calls `https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent` with native `fetch`, authenticating with the `x-goog-api-key` header. The model is `GEMINI_MODEL` (default `gemini-3.1-flash-lite`); `LLM_MODEL` is ignored. The system prompt becomes `systemInstruction` and the user prompt a single `user` message, with the same temperatures. `maxOutputTokens` is at least 2048 so that reasoning tokens cannot cut the JSON short.
 - `LLM_TIMEOUT_MS` (1000-120000, default 30000) limits each attempt.
-- `LLM_MAX_RETRIES` (0-5, default 2) retries HTTP 429, 5xx, timeouts and network errors. The backoff starts at 500 ms, doubles, is capped at 10 s and honours `Retry-After`. Other errors are not retried.
+- `LLM_MAX_RETRIES` (0-5, default 2) retries HTTP 429, 5xx, timeouts and network errors. The backoff starts at 500 ms, doubles, is capped at 10 s and honours `Retry-After` (for Gemini also Google's `RetryInfo` delay). Other errors, including Gemini HTTP 400, 401 and 403, are not retried.
+
+### Gemini (synthetic data only)
+The Gemini free tier may use submitted content to improve Google's products. **Real patient information must never be sent to it.** CareSync therefore allows Gemini only for explicitly listed synthetic demo patients.
+
+With `LLM_PROVIDER=gemini`, the API refuses to start unless:
+- `GEMINI_API_KEY` is set;
+- `GEMINI_SYNTHETIC_DATA_ONLY` is exactly `true` (the default is `false`);
+- `GEMINI_ALLOWED_PATIENT_IDS` lists at least one patient, as comma-separated UUIDs that are all valid;
+- `GEMINI_MODEL`, if set, is a valid model name.
+
+The allowlist holds the patient's **User id** (`User.id` of the PATIENT account), not an appointment or doctor profile id. Pre-visit generation passes `SymptomSubmission.patientId` and post-visit generation passes the appointment's `patientId`.
+
+Before building or sending any Gemini request, the provider checks the opt-in and that the patient is on the allowlist. If not, nothing is sent, and the summary is stored as a failure (`isFailure = true`, `llmProvider = "gemini"`, an allowlist error message). There is no fallback to the mock or OpenAI. So while Gemini is selected, every patient who is not allowlisted gets a failed summary; Gemini suits a demo environment with synthetic accounts only. The allowlist only proves that an id was listed: keeping it to synthetic accounts is the operator's responsibility.
+
+Gemini replies that are empty, not JSON, truncated (`MAX_TOKENS`), blocked by safety filters, or invalid against the Zod schema are rejected and stored as failures. Error messages contain status and error codes only, never the key, the prompt, the patient id or model output.
 
 ### Failure handling and persistence
 A failure never affects the booking, visit note or prescription request. Generation runs in the background and never throws.
@@ -287,10 +304,11 @@ A failure never affects the booking, visit note or prescription request. Generat
 - A successful pre-visit summary is never overwritten, and a failed one is not retried automatically.
 - When a prescription triggers post-visit regeneration and it fails, the previous successful summary is kept.
 
-### Mock testing versus real OpenAI verification
+### Testing and verification
 - **Mock provider** (`LLM_PROVIDER=mock`): returns fixed, valid JSON and stores `llmProvider = "mock"`. It shows the whole flow (generation, validation, storage, display) without a key. Its text is generic and says nothing about the patient's input.
-- **Automated tests** (`test:llm`, `test:llm-hardening`, `test:llm-booking`) use the mock or a stubbed `fetch`. They cover prompt construction, prompt-injection escaping, retries, timeouts, schema rejection and persistence. No test calls the real OpenAI API.
-- **Real OpenAI verification is manual.** Set `LLM_PROVIDER=openai` and `LLM_API_KEY` in `apps/api/.env`, then book an appointment with specific symptoms. Open it as the doctor and check that the summary reflects those symptoms and that the stored row has `llmProvider = "openai"` and `isFailure = false`. Then save a visit note and prescription and check the patient's post-visit summary. Real-model output has not been verified as part of this repository's checks.
+- **Automated tests** (`test:llm`, `test:llm-hardening`, `test:llm-booking`, `test:gemini-provider`) use the mock or a stubbed `fetch`. They cover prompt construction, prompt-injection escaping, retries, timeouts, schema rejection and persistence. `test:gemini-provider` also covers the Gemini request format, HTTP errors, redaction, configuration and the allowlist guard. No test calls the real OpenAI or Gemini API.
+- **Real OpenAI verification is manual.** Set `LLM_PROVIDER=openai` and `LLM_API_KEY` in `apps/api/.env`, then book an appointment with specific symptoms. Open it as the doctor and check that the summary reflects those symptoms and that the stored row has `llmProvider = "openai"` and `isFailure = false`. Then save a visit note and prescription and check the patient's post-visit summary. Real OpenAI output has not been verified as part of this repository's checks.
+- **Gemini was verified locally with synthetic data.** On a local development setup with one synthetic patient account on the allowlist, a booking produced a pre-visit summary and a completed visit produced a post-visit summary. Both were stored with `llmProvider = "gemini"` and `isFailure = false`. This is local verification only: Gemini has not been configured or verified on the deployed (Render) environment.
 
 ## Google Calendar
 
@@ -342,7 +360,7 @@ The blueprint sets `NODE_ENV=production`, `DATABASE_URL` (from the database), a 
 - `EMAIL_PROVIDER` and its credentials
 - `BACKGROUND_JOBS_MODE=external` if GitHub Actions runs the jobs
 - the four Google Calendar variables
-- `LLM_PROVIDER=openai` and `LLM_API_KEY` for real summaries
+- `LLM_PROVIDER=openai` and `LLM_API_KEY` for real summaries, or `LLM_PROVIDER=gemini` with the `GEMINI_*` variables for synthetic demo patients only
 
 Auto-deploy is off for both services, so deploy them manually.
 
@@ -355,7 +373,7 @@ The blueprint's `FRONTEND_URL` and `VITE_API_URL` point at the `onrender.com` ho
 - **Free hosting:** Render's free web services spin down when idle. In-process job timers stop with them, which is why the external GitHub Actions scheduler exists. Free Render PostgreSQL databases expire after a limited period and must then be recreated, migrated and bootstrapped again.
 - **Job cadence:** with GitHub Actions, jobs run about every 10 minutes, and GitHub may delay or skip scheduled runs under load. Emails, reminders and calendar updates can lag by that much. Medication reminders missed by more than 60 minutes are skipped, not sent late.
 - **Failed notifications:** after 3 failed attempts a notification stays `FAILED`. No admin screen or API lists or retries them; inspect the `Notification` table directly.
-- **AI summaries:** generation runs inside the API process without a queue. If the process stops mid-generation, no row is written and the summary stays "pending". Failed pre-visit summaries are not retried automatically. In production, real summaries need `LLM_PROVIDER=openai`, because the blueprint uses `mock`.
+- **AI summaries:** generation runs inside the API process without a queue. If the process stops mid-generation, no row is written and the summary stays "pending". Failed pre-visit summaries are not retried automatically. In production, real summaries need `LLM_PROVIDER=openai`, because the blueprint uses `mock`. Gemini is limited to allowlisted synthetic patients and has not been verified in a deployed environment.
 - **Single scheduler:** run either in-process jobs or the external runner against a database, never both.
 - **Time zone:** all slot times are wall-clock times in one clinic time zone (`CLINIC_TIME_ZONE`). There is no per-user time zone.
 - **No request rate limiting** is configured on the API.

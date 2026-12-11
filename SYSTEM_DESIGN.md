@@ -8,7 +8,7 @@ Every operation that claims a doctor's time runs in one transaction that first t
 SELECT pg_advisory_xact_lock(72410001, hashtext(<doctorProfileId>))
 ```
 
-The lock (`lockDoctorSlots`, `apps/api/src/availability/availability.service.ts`) is held until commit or rollback. Hold creation, confirmation, rescheduling and leave creation all take it, so requests for one doctor run one at a time while other doctors are unaffected.
+The lock (`lockDoctorSlots`, `apps/api/src/availability/availability.service.ts`) is held until commit or rollback. Hold creation, confirmation, rescheduling and leave creation all take it, so one doctor's requests run one at a time.
 
 Under the lock, availability is checked by time range, not by start time. A candidate slot conflicts with a CONFIRMED appointment or an unexpired hold when:
 
@@ -20,7 +20,7 @@ So after a duration change, a 30-minute booking at 09:00 still blocks a new 20-m
 
 As a second guard, the partial unique index `unique_confirmed_appointment` on `Appointment (doctorProfileId, slotDate, slotStartTime) WHERE status = 'CONFIRMED'` rejects two confirmed appointments with the same start time. It does not cover overlapping ranges with different start times; there is no database exclusion constraint, so overlap safety depends on the advisory lock and the range check. Cancelled appointments leave the index, so their slots can be rebooked.
 
-Lock order is the same everywhere: the doctor lock first, then row locks (`SELECT ... FOR UPDATE` on appointments). Rescheduling therefore takes the doctor lock before locking the appointment row, which avoids deadlocks with leave creation.
+Lock order is the same everywhere: the doctor lock first, then row locks (`SELECT ... FOR UPDATE` on appointments). Rescheduling therefore locks the doctor before the appointment row, avoiding deadlocks with leave creation.
 
 ## 2. Doctor leave conflict handling
 
@@ -34,7 +34,7 @@ Lock order is the same everywhere: the doctor lock first, then row locks (`SELEC
 6. Queue calendar removal: events with a Google id become `PENDING_DELETE`, events never created become `DELETED`.
 7. Delete every slot hold for the doctor in the leave period.
 
-Because bookings take the same lock, none can slip in between the leave check and the cancellations. Availability returns no slots on leave dates, and confirmation re-checks leave.
+Because bookings take the same lock, none can slip in during leave creation. Availability returns no slots on leave dates, and confirmation re-checks leave.
 
 ## 3. Slot hold mechanism
 
@@ -61,8 +61,12 @@ The `notification-sender` job (`processPendingNotifications`) takes up to 50 row
 - Success: status SENT, `sentAt`, `attempts` and `lastAttemptAt` are set. SENT rows are never picked up again.
 - Failure: status FAILED, `attempts` incremented, `lastAttemptAt` and `errorMessage` stored. After the third failed attempt the row stays FAILED permanently.
 
-Every attempt for one notification uses the key `caresync-notification-<id>`. Resend receives it as an `Idempotency-Key` header; Gmail messages carry it in `Message-ID` and `X-CareSync-Notification-ID`. Before sending a queued appointment reminder, the sender checks that the appointment is still CONFIRMED in the same slot and discards the reminder if not.
+Every attempt uses the key `caresync-notification-<id>`. Resend receives it as an `Idempotency-Key` header; Gmail messages carry it in `Message-ID` and `X-CareSync-Notification-ID`. A queued appointment reminder is discarded unless its appointment is still CONFIRMED in the same slot.
 
 There is no admin screen or API for failed notifications; permanently failed rows can only be inspected in the database.
 
 With `BACKGROUND_JOBS_MODE=in-process` (production default) the API runs the jobs every 30 seconds. With `external` it starts no timers, and the GitHub Actions workflow runs `jobs:run-once` every 10 minutes once enabled. Only one mode may run against a database.
+
+## 5. Gemini privacy
+
+Gemini's free tier may receive synthetic data only. Each request requires `GEMINI_SYNTHETIC_DATA_ONLY=true` and an allowlisted patient UUID; otherwise nothing is sent, the summary fails, and no other provider is tried.
