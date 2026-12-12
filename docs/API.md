@@ -222,7 +222,7 @@ All routes act on the caller's own notifications.
 
 ## Google Calendar
 
-Setup is in the README ("Google Calendar").
+Setup is in [ARCHITECTURE.md](../ARCHITECTURE.md#9-google-calendar).
 
 ### GET `/api/calendar/connect`
 PATIENT or DOCTOR. 200 `{ "url": "<Google consent URL>" }`; the browser navigates there. The URL carries a one-time `state` and a PKCE challenge. 503 `CALENDAR_NOT_CONFIGURED` when the `GOOGLE_*` variables are not set.

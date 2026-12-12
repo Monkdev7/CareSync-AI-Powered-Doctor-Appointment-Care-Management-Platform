@@ -137,7 +137,7 @@ Each leave stores the creating admin (`createdBy`). Creating leave sets affected
 
 ### Pre-visit and post-visit summary storage
 - Each summary table has one row per parent, enforced by a unique key on `appointmentId` or `visitNoteId`.
-- A successful generation stores the validated fields, the raw model output (`rawLlmResponse`) and `llmProvider` (`mock` or `openai`).
+- A successful generation stores the validated fields, the raw model output (`rawLlmResponse`) and `llmProvider` (`mock`, `openai` or `gemini`).
 - A failure stores `isFailure = true` and an `errorMessage`, and the clinical fields stay empty.
 - No row yet means generation is still pending; the API then returns `{ status: "pending" }`.
 - A successful pre-visit summary is never replaced.

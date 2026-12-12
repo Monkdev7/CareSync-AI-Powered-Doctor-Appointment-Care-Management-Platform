@@ -24,7 +24,7 @@ export const notificationIdempotencyKey = (notificationId: string) => `caresync-
 /**
  * Process pending notifications (outbox sender).
  *
- * Algorithm (per ARCHITECTURE_REVISED.md):
+ * Algorithm (per ARCHITECTURE.md):
  * 1. SELECT notifications WHERE status = 'PENDING' AND attempts = 0
  *    OR status = 'FAILED' AND retry eligible (backoff elapsed, attempts < maxAttempts)
  * 2. For each: attempt email send
