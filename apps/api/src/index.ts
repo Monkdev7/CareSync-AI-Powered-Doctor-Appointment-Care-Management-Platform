@@ -2,6 +2,7 @@ import Fastify from "fastify";
 import cors from "@fastify/cors";
 import { loadEnv } from "./config/env.js";
 import { corsOptions } from "./config/cors.js";
+import { serializeRequest } from "./config/logging.js";
 import { authRoutes } from "./auth/auth.routes.js";
 import { userRoutes } from "./users/user.routes.js";
 import { specialisationRoutes } from "./specialisations/specialisation.routes.js";
@@ -30,6 +31,8 @@ try {
 const app = Fastify({
   logger: {
     level: env.NODE_ENV === "production" ? "info" : "debug",
+    // Request URLs are logged without their query string (OAuth code and state).
+    serializers: { req: serializeRequest },
   },
 });
 

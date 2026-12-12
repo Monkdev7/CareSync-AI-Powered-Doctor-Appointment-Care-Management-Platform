@@ -44,6 +44,23 @@ function frontendBase(override?: string): string {
   return "http://localhost:5173"; // local development default
 }
 
+const SAFE_GOOGLE_ERROR = /^[a-z_]{1,40}$/;
+
+/**
+ * Log line for a failed code exchange. Contains only the CareSync reason, Google's
+ * HTTP status and Google's short error identifier (e.g. "invalid_client"): never
+ * the code, state, verifier, tokens, client credentials or Google's description.
+ */
+export function describeCallbackFailure(error: unknown): string {
+  const reason = error instanceof GoogleOAuthError || error instanceof CalendarConnectionError ? error.code : "unexpected";
+  const parts = [reason];
+  if (error instanceof GoogleOAuthError) {
+    if (Number.isInteger(error.status) && error.status! >= 100 && error.status! <= 599) parts.push(`status=${error.status}`);
+    if (typeof error.googleError === "string" && SAFE_GOOGLE_ERROR.test(error.googleError)) parts.push(`google_error=${error.googleError}`);
+  }
+  return `Calendar OAuth callback failed (${parts.join("; ")})`;
+}
+
 export async function calendarRoutes(app: FastifyInstance, opts: CalendarRoutesOptions = {}): Promise<void> {
   const resolveConfig = (): GoogleOAuthConfig | null => {
     if (opts.googleConfig !== undefined) return opts.googleConfig;
@@ -120,8 +137,7 @@ export async function calendarRoutes(app: FastifyInstance, opts: CalendarRoutesO
       await connectWithAuthorizationCode(consumed.userId, code, consumed.codeVerifier, depsFor(config));
       return go(role, "connected");
     } catch (error) {
-      const reason = error instanceof GoogleOAuthError || error instanceof CalendarConnectionError ? error.code : "unexpected";
-      request.log.warn(`Calendar OAuth callback failed (${reason})`);
+      request.log.warn(describeCallbackFailure(error));
       return go(role, "error");
     }
   });
