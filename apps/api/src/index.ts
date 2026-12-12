@@ -1,6 +1,7 @@
 import Fastify from "fastify";
 import cors from "@fastify/cors";
 import { loadEnv } from "./config/env.js";
+import { corsOptions } from "./config/cors.js";
 import { authRoutes } from "./auth/auth.routes.js";
 import { userRoutes } from "./users/user.routes.js";
 import { specialisationRoutes } from "./specialisations/specialisation.routes.js";
@@ -32,11 +33,8 @@ const app = Fastify({
   },
 });
 
-// CORS
-app.register(cors, {
-  origin: env.FRONTEND_URL || true,
-  credentials: true,
-});
+// CORS (see config/cors.ts: explicit methods, so PUT/PATCH/DELETE pass the browser preflight)
+app.register(cors, corsOptions(env.FRONTEND_URL));
 
 // Health check
 app.get("/health", async () => {
